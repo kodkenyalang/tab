@@ -17,7 +17,23 @@ Operating guide for any AI agent (or human) working in this repo. Read `BRIEF.md
 | `packages/client/` | Agent-side voucher signer |
 | `demo/seller`, `demo/agent` | Demo apps |
 | `spec/` | Draft x402 batch-settlement binding for Concordium |
-| `docs/` | A3s, decision records, test notes |
+| `docs/` | A3s, decision records, evidence from chain |
+| `spikes/` | Evidence scripts only. Never import from here into product code. |
+
+## Commands
+| Task | Command |
+|---|---|
+| Run all facilitator tests (unit + live testnet) | `cd facilitator && npm test` |
+| Unit tests only (offline) | `cd facilitator && npm run test:unit` |
+| Make a funded testnet account | see `spikes/README.md` |
+
+TypeScript runs directly on Node ≥ 22.18; there is no build step.
+
+## Verified facts (13 Nov 2026 — re-check before relying on them)
+- `@concordium/web-sdk` 12.0.2, `@x402/concordium` 2.31.0, protocol 10.
+- Testnet registry: CIS-8004 `12802,0`, CIS-8 `12801,0`.
+- One sponsored transfer: 635 energy = €0.0127, ~6 s to finality.
+- Where the x402 spec and the package differ, the package is what runs.
 
 ## Principles and how each applies here
 
@@ -67,7 +83,7 @@ Each principle below is a working rule for Tab, not a slogan. ("Huawei IPD" appe
   - config is validated at startup; missing values crash early.
 
 ### 9. Theory of Constraints
-- Name the current bottleneck in the daily note and work only on it. Starting constraint: **proving the owner's identity credential read-only from chain** (D-001). Next expected: settlement signing flow.
+- Name the current bottleneck in the daily note and work only on it. First constraint (owner identity check, D-001) was cleared on 13 Nov. Current constraint: **voucher format and signature scheme** (D-005). Next expected: settlement when the agent is offline (D-016).
 - Don't optimise UI or docs while the constraint is unresolved.
 
 ### 10. UNIX Philosophy

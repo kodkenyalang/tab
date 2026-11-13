@@ -1,0 +1,11 @@
+import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
+import { AccountAddress } from '@concordium/web-sdk';
+const [,, net, addr] = process.argv;
+const host = net === 'mainnet' ? 'grpc.mainnet.concordium.software' : 'grpc.testnet.concordium.com';
+const c = new ConcordiumGRPCNodeClient(host, 20000, credentials.createSsl(), { timeout: 20000 });
+const info = await c.getAccountInfo(AccountAddress.fromBase58(addr));
+console.log(JSON.stringify(info, (k, v) => typeof v === 'bigint' ? v.toString() : (v instanceof Uint8Array ? Buffer.from(v).toString('hex').slice(0,40) : v), 1).slice(0, 5000));
+const ips = [];
+for await (const ip of c.getIdentityProviders()) ips.push({ id: ip.ipIdentity, name: ip.ipDescription.name });
+console.log('IDPs', JSON.stringify(ips));
+process.exit(0);

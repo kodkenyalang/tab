@@ -1,0 +1,9 @@
+{
+  "_note": "Public testnet addresses created 2026-11-13 by spikes/mk_account.mjs at the Concordium testnet IDP (ip 0). No secrets here.",
+  "sponsor": "3D4LnJyPMMTfnPgzya5VHqPWd9X6oogDuJxZ6Jn2DS8CCbe5QS",
+  "seller": "34Z1c3ctjxkiedTWDJRRN22g71iu7iYg6gAfnXuHkbAA3z4HG3",
+  "agent": "4pQRX8s97sBYxgMCT6voX14qtvQtFZrsVsbteyNmm98hmnEQB3",
+  "lapsed": "4hZ7VhpPdRrcJfvtny6TqAJvMagkqFc6ULujzymQ9PjwLfQEqm",
+  "lapsedValidTo": "202611",
+  "agentValidTo": "202711"
+}

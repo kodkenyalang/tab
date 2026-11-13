@@ -10,3 +10,6 @@ target/
 dist/
 *.wasm
 *.wasm.v1
+
+# local test wallets
+.secrets/
