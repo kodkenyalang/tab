@@ -1,0 +1,12 @@
+# secrets and wallet exports
+.env
+.env.*
+*.export
+*.pem
+*.key
+# build output
+node_modules/
+target/
+dist/
+*.wasm
+*.wasm.v1
