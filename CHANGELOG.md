@@ -5,6 +5,8 @@ All notable changes to Tab are recorded here. Format follows [Keep a Changelog](
 Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Security**. Include the testnet transaction hash for any on-chain change.
 
 ## [Unreleased]
+### Added
+- `README.md`: problem, design, six Mermaid diagrams (context, components, trust boundaries, sequence, tab lifecycle, eligibility), status of what is built versus planned, roadmap and risks.
 
 ## [0.1.0] — 2026-11-13
 ### Added
