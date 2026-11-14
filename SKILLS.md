@@ -41,6 +41,7 @@ The `build_*` tools only build transactions; signing happens in the wallet. Alwa
 |---|---|---|
 | x402 v2 | `PAYMENT-REQUIRED` / `PAYMENT-SIGNATURE` / `PAYMENT-RESPONSE`; facilitator `/verify`, `/settle`, `/supported`; `batch-settlement` and its 7 binding requirements | `x402-foundation/x402` → `specs/` |
 | Concordium x402 | Sponsored V1 transactions, `extra.feePayer`, CAIP-2 ids, CCD (6 decimals) and PLT by symbol. Fee per transfer €0.0127; signed transfers expire within 600 s | `@x402/concordium` 2.31.0 source (trust it over the spec text), `docs/genchi-2026-11-13-d001-d002.md` |
+| Vouchers and settlement rules | Signed text, verification order, minimum settlement, grace period | `docs/a3-voucher-format.md`, `docs/a3-settlement-policy.md` |
 | Test accounts | Scripted identity + account creation and faucet on testnet | `spikes/README.md` |
 | Concordium contracts | Rust + `concordium-std`, `cargo concordium build/test`, deploy with `concordium-client` | Concordium developer docs |
 | Concordium identity | Identity providers, account credentials, ZK attribute proofs, disclosure process (2-of-3 Privacy Guardians, court order) | Concordium identity docs |
@@ -51,7 +52,8 @@ The `build_*` tools only build transactions; signing happens in the wallet. Alwa
 ## 4. Gaps to close first
 1. ~~Reading an account's identity credential from chain (D-001)~~ — done 13 Nov; see `facilitator/src/eligibility.ts`.
 2. ~~Running the upstream Concordium `exact` flow on testnet (D-002)~~ — done 13 Nov; see `spikes/d002_exact.mjs`.
-3. Signing and verifying an arbitrary message with a Concordium account key (needed for vouchers, D-005).
+3. ~~Signing and verifying an arbitrary message with a Concordium account key (D-005)~~ — done 14 Nov; see `facilitator/src/voucher.ts`.
+5. Verifying an account signature **inside a contract** (needed to close D-020).
 4. Rust contract testing with `concordium-smart-contract-testing` (`cargo-concordium` is not installed on this machine yet).
 
 Workshops in the hackathon programme cover registry (Workshop 2) and x402 (Workshop 3) — attend or watch both before 19 Nov.

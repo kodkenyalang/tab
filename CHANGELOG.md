@@ -6,7 +6,18 @@ Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Security**. Include 
 
 ## [Unreleased]
 ### Added
+- `facilitator/src/voucher.ts`: voucher format `x402-tab-voucher/1`, signing, wire encoding and verification against the agent's keys on chain (D-005). Replays, duplicates and out-of-order vouchers cannot change the total.
+- `facilitator/src/settlement.ts`: fee quote and minimum settlement from live chain parameters; carry-forward, closing and dust rules; a tab limit below the minimum is refused at open (D-015).
+- `facilitator/src/dunning.ts`: grace period and settlement-request schedule before delinquency; records whether a delinquent agent was unreachable or unresponsive (D-016).
+- `facilitator/src/amount.ts`: branded integer amount type. `chain.ts`: `fetchAccountKeys`, `fetchFeeRates`.
+- 52 new tests (65 in total: 54 unit, 11 live on testnet). `npm run test:unit` now runs every unit test file.
+- `spikes/d005_d015_d016_trace.mjs`: one tab traced end to end on testnet. 300 vouchers signed with the real agent key, settled by one sponsored transfer, tx `1d3b75acc10245dc0aed7ead130df85ecca9b537ef9053b1b5ae4f15e2d5ec10`.
+- `docs/a3-voucher-format.md`, `docs/a3-settlement-policy.md`, `docs/genchi-2026-11-14-d005-d015-d016.md`, `docs/kaizen.md`.
 - `README.md`: problem, design, six Mermaid diagrams (context, components, trust boundaries, sequence, tab lifecycle, eligibility), status of what is built versus planned, roadmap and risks.
+
+### Changed
+- ENGINEERING_DEBT: closed D-005, D-015, D-016; opened D-020 to D-023.
+- BRIEF, AGENT, SKILLS, README: voucher fields, settlement and grace-period rules, status and test counts brought up to date.
 
 ## [0.1.0] — 2026-11-13
 ### Added

@@ -1,0 +1,18 @@
+{
+  "_note": "Voucher signed 2026-11-14 with the real testnet agent account key by spikes/d005_d015_d016_trace.mjs. Public material: a signature, no key.",
+  "voucher": {
+    "network": "ccd:4221332d34e1694168c2a0c0b3fd0f27",
+    "tabId": "7ab00000000000000000000000000001",
+    "agent": "4pQRX8s97sBYxgMCT6voX14qtvQtFZrsVsbteyNmm98hmnEQB3",
+    "payTo": "34Z1c3ctjxkiedTWDJRRN22g71iu7iYg6gAfnXuHkbAA3z4HG3",
+    "asset": "CCD",
+    "seq": 1,
+    "cumulativeAmount": "1000",
+    "expiry": 4102444800
+  },
+  "signature": {
+    "0": {
+      "0": "ed0de19ba3db3b3cc2eea6a44f9b8e4f1e782dabae2c0ffef99b2eded1e5ac473ed96b31c92fd856089711ff31c49dd5f5b829c5be99bc37cbb60293ef9ea00b"
+    }
+  }
+}

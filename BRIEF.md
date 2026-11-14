@@ -27,10 +27,10 @@ If an owner never pays, the seller's recourse is Concordium's court-order identi
 | Step | What happens |
 |---|---|
 | Open | Agent requests a resource. Seller answers 402 with `scheme: "batch-settlement"`, network `ccd:4221332d34e1694168c2a0c0b3fd0f27` (testnet). Facilitator checks badge + owner credential and opens a tab with a limit in the `tab-ledger` contract. |
-| Spend | Each call carries a **cumulative voucher**: `{tabId, seq, cumulativeAmount, expiry}` signed by the agent's account key. Only the highest `seq` matters, so replay and double-spend are harmless by construction. |
+| Spend | Each call carries a **cumulative voucher** binding network, tab, agent, seller, asset, `seq`, `cumulativeAmount` and `expiry`, signed with the agent's account keys and checked against the keys on chain (`docs/a3-voucher-format.md`). Only the highest `seq` matters, so replay and double-spend are harmless by construction. |
 | Cap | `cumulativeAmount > limit` → 402 `tab_exhausted`. |
-| Settle | On period end or cap, the agent signs one sponsored transfer (CCD or PLT) for the outstanding total; facilitator sponsors the fee and records the settlement in `tab-ledger`. Minimum settle size ≈ €0.25 so fees stay under 5%. |
-| Default | No settlement within the grace period → tab frozen and a delinquency event recorded on-chain against the agent token id. Disclosure is explained, not demoed. |
+| Settle | On period end or cap, the agent signs one sponsored transfer (CCD or PLT) for the outstanding total; facilitator sponsors the fee and records the settlement in `tab-ledger`. Minimum settle size = fee ÷ 5%, computed from chain parameters (€0.254 on 14 Nov); smaller debts carry forward. The sponsor pays the fee and records it as owed by the seller. |
+| Default | From the due date the tab grants no new credit and the facilitator asks for settlement on a schedule (default: 7 requests over 72 h). No settlement within the grace period → tab frozen and a delinquency event recorded on-chain against the agent token id. Disclosure is explained, not demoed. |
 
 Settlement is signed when due, never in advance: a signed transfer is tied to the account nonce and expires within 600 s, so pre-signing is impossible on this rail (verified 13 Nov). An agent that does not sign within the grace period is in default.
 
@@ -53,7 +53,7 @@ Credit scoring, interest, collections, mainnet funds, privacy-preserving amounts
 ## Schedule
 | Dates | Goal |
 |---|---|
-| 13–18 Nov | ✅ D-001…D-004 and D-010 closed on 13 Nov. Remaining: voucher format (D-005), contract toolchain. |
+| 13–18 Nov | ✅ D-001…D-004 and D-010 closed on 13 Nov. ✅ Voucher format (D-005), minimum settlement (D-015) and offline-agent rules (D-016) closed on 14 Nov. Remaining: contract toolchain. |
 | 19–22 Nov | Walking skeleton: one voucher verified, one settlement on testnet. Submit Checkpoint 1. |
 | 23–29 Nov | Contract + eligibility check + cap + ineligible-agent path. |
 | 30 Nov–5 Dec | Demo apps, spec draft, failure tests. |
@@ -63,7 +63,8 @@ Credit scoring, interest, collections, mainnet funds, privacy-preserving amounts
 - If no working settlement by 29 Nov → fall back to **Lockbox** (escrow) or fold the work into **Veto**.
 
 ## References
-- Evidence for the numbers above: `docs/genchi-2026-11-13-d001-d002.md`
+- Evidence for the numbers above: `docs/genchi-2026-11-13-d001-d002.md`, `docs/genchi-2026-11-14-d005-d015-d016.md`
+- Decisions: `docs/a3-voucher-format.md`, `docs/a3-settlement-policy.md`
 - x402 batch-settlement: `specs/schemes/batch-settlement/scheme_batch_settlement.md` in `x402-foundation/x402`
 - Concordium exact binding: `specs/schemes/exact/scheme_exact_concordium.md`, package `@x402/concordium`
 - Registry: mainnet CIS-8004 `10082,0`, CIS-8 `10081,0`; MCP `https://agent-registry-mcp.concordium.com/mcp`

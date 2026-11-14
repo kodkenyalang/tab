@@ -26,13 +26,16 @@ Operating guide for any AI agent (or human) working in this repo. Read `BRIEF.md
 | Run all facilitator tests (unit + live testnet) | `cd facilitator && npm test` |
 | Unit tests only (offline) | `cd facilitator && npm run test:unit` |
 | Make a funded testnet account | see `spikes/README.md` |
+| Trace one tab end to end on testnet (sends one transfer) | `cd spikes && node d005_d015_d016_trace.mjs` (`--dry` to skip the transfer) |
 
 TypeScript runs directly on Node ≥ 22.18; there is no build step.
 
-## Verified facts (13 Nov 2026 — re-check before relying on them)
+## Verified facts (13–14 Nov 2026 — re-check before relying on them)
 - `@concordium/web-sdk` 12.0.2, `@x402/concordium` 2.31.0, protocol 10.
 - Testnet registry: CIS-8004 `12802,0`, CIS-8 `12801,0`.
-- One sponsored transfer: 635 energy = €0.0127, ~6 s to finality.
+- One sponsored transfer: 635 energy = €0.0127, ~6 s to finality. The fee in CCD moves with the exchange rate (4.41 CCD on 13 Nov, 4.24 CCD on 14 Nov), so always quote it from chain parameters (`quoteFee`).
+- Message signing: `sha256(address ‖ 8 zero bytes ‖ text)` with the account's keys; account nonces start at 1. The SDK's signature check throws on an unknown credential or key index, so wrap it and fail closed.
+- SDK value objects do not stringify to raw values: read `.microCcdAmount`, `.address`, `.value`.
 - Where the x402 spec and the package differ, the package is what runs.
 
 ## Principles and how each applies here
@@ -61,7 +64,7 @@ Each principle below is a working rule for Tab, not a slogan. ("Huawei IPD" appe
 
 ### 5. A3
 - One page per significant decision or problem, in `docs/a3-<topic>.md`: background, current condition, goal, root cause, countermeasures, plan, follow-up.
-- Required A3s: voucher format, settlement model (agent-online vs pre-signed), eligibility check method.
+- Required A3s: voucher format (`a3-voucher-format.md`, done), settlement policy (`a3-settlement-policy.md`, done), eligibility check method.
 
 ### 6. Huawei IPD
 - Stage gates with explicit go/no-go, matching the BRIEF schedule: **Concept** (18 Nov: unknowns verified) → **Plan** (22 Nov: skeleton + Checkpoint 1) → **Develop** (29 Nov: core paths) → **Verify** (5 Dec: failure tests, spec) → **Launch** (9 Dec).
@@ -83,7 +86,7 @@ Each principle below is a working rule for Tab, not a slogan. ("Huawei IPD" appe
   - config is validated at startup; missing values crash early.
 
 ### 9. Theory of Constraints
-- Name the current bottleneck in the daily note and work only on it. First constraint (owner identity check, D-001) was cleared on 13 Nov. Current constraint: **voucher format and signature scheme** (D-005). Next expected: settlement when the agent is offline (D-016).
+- Name the current bottleneck in the daily note and work only on it. Cleared: owner identity check (D-001, 13 Nov); voucher format, minimum settlement and offline-agent rules (D-005, D-015, D-016, 14 Nov). Current constraint: **the `tab-ledger` contract** — the toolchain is not installed, and D-020 and D-022 both wait on it. Next expected: facilitator HTTP endpoints and durable state.
 - Don't optimise UI or docs while the constraint is unresolved.
 
 ### 10. UNIX Philosophy

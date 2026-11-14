@@ -5,5 +5,18 @@
   "agent": "4pQRX8s97sBYxgMCT6voX14qtvQtFZrsVsbteyNmm98hmnEQB3",
   "lapsed": "4hZ7VhpPdRrcJfvtny6TqAJvMagkqFc6ULujzymQ9PjwLfQEqm",
   "lapsedValidTo": "202611",
-  "agentValidTo": "202711"
+  "agentValidTo": "202711",
+  "_settlementNote": "Sponsored settlement of a 300-voucher tab on 2026-11-14 (docs/genchi-2026-11-14-d005-d015-d016.md), with the chain rates read just before it.",
+  "settlementTx": "1d3b75acc10245dc0aed7ead130df85ecca9b537ef9053b1b5ae4f15e2d5ec10",
+  "settlementFee": "4239269",
+  "settlementRates": {
+    "euroPerEnergy": [
+      "1",
+      "50000"
+    ],
+    "microCcdPerEuro": [
+      "4421020471681526080",
+      "13244492789"
+    ]
+  }
 }
