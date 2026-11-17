@@ -7,6 +7,8 @@
 # build output
 node_modules/
 target/
+target-check/
+concordium-out/
 dist/
 *.wasm
 *.wasm.v1

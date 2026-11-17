@@ -27,10 +27,10 @@ If an owner never pays, the seller's recourse is Concordium's court-order identi
 | Step | What happens |
 |---|---|
 | Open | Agent requests a resource. Seller answers 402 with `scheme: "batch-settlement"`, network `ccd:4221332d34e1694168c2a0c0b3fd0f27` (testnet). Facilitator checks badge + owner credential and opens a tab with a limit in the `tab-ledger` contract. |
-| Spend | Each call carries a **cumulative voucher** binding network, tab, agent, seller, asset, `seq`, `cumulativeAmount` and `expiry`, signed with the agent's account keys and checked against the keys on chain (`docs/a3-voucher-format.md`). Only the highest `seq` matters, so replay and double-spend are harmless by construction. |
-| Cap | `cumulativeAmount > limit` → 402 `tab_exhausted`. |
+| Spend | Each call carries a **cumulative voucher** binding network, ledger contract, tab, agent, seller, asset, `seq`, `cumulativeAmount` and `expiry`, signed with the agent's account keys and checked against the keys on chain (`docs/a3-voucher-format.md`). Only the highest `seq` matters, so replay and double-spend are harmless by construction. |
+| Cap | `cumulativeAmount > limit` → 402 `tab_exhausted`. The `tab-ledger` contract refuses the same voucher on chain. |
 | Settle | On period end or cap, the agent signs one sponsored transfer (CCD or PLT) for the outstanding total; facilitator sponsors the fee and records the settlement in `tab-ledger`. Minimum settle size = fee ÷ 5%, computed from chain parameters (€0.254 on 14 Nov); smaller debts carry forward. The sponsor pays the fee and records it as owed by the seller. |
-| Default | From the due date the tab grants no new credit and the facilitator asks for settlement on a schedule (default: 7 requests over 72 h). No settlement within the grace period → tab frozen and a delinquency event recorded on-chain against the agent token id. Disclosure is explained, not demoed. |
+| Default | From the due date the tab grants no new credit and the facilitator asks for settlement on a schedule (default: 7 requests over 72 h). No settlement within the grace period → tab frozen and a delinquency event recorded on-chain (`markDelinquent`, which the contract refuses before due + grace). Keyed to the agent account today; the agent token id is D-026. Disclosure is explained, not demoed. |
 
 Settlement is signed when due, never in advance: a signed transfer is tied to the account nonce and expires within 600 s, so pre-signing is impossible on this rail (verified 13 Nov). An agent that does not sign within the grace period is in default.
 
@@ -53,9 +53,9 @@ Credit scoring, interest, collections, mainnet funds, privacy-preserving amounts
 ## Schedule
 | Dates | Goal |
 |---|---|
-| 13–18 Nov | ✅ D-001…D-004 and D-010 closed on 13 Nov. ✅ Voucher format (D-005), minimum settlement (D-015) and offline-agent rules (D-016) closed on 14 Nov. Remaining: contract toolchain. |
-| 19–22 Nov | Walking skeleton: one voucher verified, one settlement on testnet. Submit Checkpoint 1. |
-| 23–29 Nov | Contract + eligibility check + cap + ineligible-agent path. |
+| 13–18 Nov | ✅ D-001…D-004 and D-010 closed on 13 Nov. ✅ Voucher format (D-005), minimum settlement (D-015) and offline-agent rules (D-016) closed on 14 Nov. ✅ `tab-ledger` contract with on-chain voucher check, settlement record and delinquency, live on testnet as `13057,0` (D-020, 17 Nov). |
+| 19–22 Nov | Decide when vouchers go on chain (D-024). Walking skeleton: one voucher verified and one tab settled through the running facilitator. Submit Checkpoint 1. |
+| 23–29 Nov | Facilitator calls the contract; eligibility check wired to the registry; agent token id on the ledger (D-026); ineligible-agent path; settlement requests and durable state (D-022). |
 | 30 Nov–5 Dec | Demo apps, spec draft, failure tests. |
 | 6–9 Dec | Video, write-up, submission. Feature freeze 6 Dec. |
 

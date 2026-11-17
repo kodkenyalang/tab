@@ -11,6 +11,7 @@ import fs from 'node:fs';
 
 const fx = JSON.parse(fs.readFileSync(new URL('./fixtures.testnet.json', import.meta.url), 'utf8'));
 const NET = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
+const LEDGER = '12900,0';
 const TAB = '00112233445566778899aabbccddeeff';
 
 // A local ed25519 key standing in for an account key. Addresses are real testnet ones; keys are not.
@@ -28,11 +29,11 @@ const keysFor = (address: string, verifyKey: string, threshold = 1): AccountKeys
 const agentKey = keypair();
 const signer = buildBasicAccountSigner(agentKey.signKey);
 const chainKeys = keysFor(fx.agent, agentKey.verifyKey);
-const terms: TabTerms = { network: NET, tabId: TAB, agent: fx.agent, payTo: fx.seller, asset: 'CCD', limit: atomic(1000n) };
+const terms: TabTerms = { network: NET, ledger: LEDGER, tabId: TAB, agent: fx.agent, payTo: fx.seller, asset: 'CCD', limit: atomic(1000n) };
 const now = 1_800_000_000;
 const opts = { now, price: atomic(10n) };
 const voucher = (seq: number, total: bigint, over: Partial<Voucher> = {}): Voucher =>
-  ({ network: NET, tabId: TAB, agent: fx.agent, payTo: fx.seller, asset: 'CCD', seq, cumulativeAmount: atomic(total), expiry: now + 600, ...over });
+  ({ network: NET, ledger: LEDGER, tabId: TAB, agent: fx.agent, payTo: fx.seller, asset: 'CCD', seq, cumulativeAmount: atomic(total), expiry: now + 600, ...over });
 const empty: TabProgress = { latest: null };
 
 async function accepted(...steps: [number, bigint][]): Promise<TabProgress> {
@@ -53,7 +54,7 @@ const refusal = async (sv: Awaited<ReturnType<typeof signVoucher>>, p: TabProgre
 
 test('the signed text is fixed: one field per line, in order', () => {
   assert.equal(voucherMessage(voucher(7, 70n)), [
-    'x402-tab-voucher/1', `network:${NET}`, `tab:${TAB}`, `agent:${fx.agent}`, `payTo:${fx.seller}`,
+    'x402-tab-voucher/2', `network:${NET}`, `ledger:${LEDGER}`, `tab:${TAB}`, `agent:${fx.agent}`, `payTo:${fx.seller}`,
     'asset:CCD', 'seq:7', 'cumulativeAmount:70', `expiry:${now + 600}`,
   ].join('\n'));
 });
@@ -109,7 +110,8 @@ test('an expired voucher is refused', async () => {
   assert.equal(await refusal(await signVoucher(voucher(1, 10n, { expiry: now }), signer), empty), 'voucher_expired');
 });
 
-test('a voucher for another tab, seller, asset or network is refused', async () => {
+test('a voucher for another tab, ledger, seller, asset or network is refused', async () => {
+  assert.equal(await refusal(await signVoucher(voucher(1, 10n, { ledger: '12901,0' }), signer), empty), 'wrong_ledger');
   assert.equal(await refusal(await signVoucher(voucher(1, 10n, { tabId: 'f'.repeat(32) }), signer), empty), 'wrong_tab');
   assert.equal(await refusal(await signVoucher(voucher(1, 10n, { payTo: fx.sponsor }), signer), empty), 'wrong_pay_to');
   assert.equal(await refusal(await signVoucher(voucher(1, 10n, { asset: 'EURe' }), signer), empty), 'wrong_asset');
@@ -131,6 +133,12 @@ test('a signature made for one tab does not verify on another (domain separation
   const sv = await signVoucher(voucher(1, 10n), signer);
   const moved = { ...sv, voucher: { ...sv.voucher, tabId: other } };
   assert.equal(await refusal(moved, empty, chainKeys, opts, { ...terms, tabId: other }), 'invalid_signature');
+});
+
+test('a signature made for one ledger does not verify on another (D-020)', async () => {
+  const sv = await signVoucher(voucher(1, 10n), signer);
+  const moved = { ...sv, voucher: { ...sv.voucher, ledger: '12901,0' } };
+  assert.equal(await refusal(moved, empty, chainKeys, opts, { ...terms, ledger: '12901,0' }), 'invalid_signature');
 });
 
 test('too few signatures for the account threshold is refused', async () => {
@@ -164,6 +172,10 @@ test('malformed wire input is rejected', async () => {
   assert.throws(bad({ seq: 0 }));
   assert.throws(bad({ seq: 1.5 }));
   assert.throws(bad({ tabId: 'ABC' }));
+  assert.throws(bad({ ledger: '012,0' }));
+  assert.throws(bad({ ledger: '12' }));
+  assert.throws(bad({ ledger: '18446744073709551616,0' }));
+  assert.throws(bad({ ledger: undefined }));
   assert.throws(bad({ agent: 'not-an-address' }));
   assert.throws(bad({ asset: 'CCD\nseq:9' }));
   assert.throws(bad({}, { 0: { 0: 'zz' } }));

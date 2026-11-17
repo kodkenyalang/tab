@@ -6,6 +6,12 @@ Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Security**. Include 
 
 ## [Unreleased]
 ### Added
+- `contracts/tab-ledger`: Rust contract (`concordium-std` 11). `openTab` (owner only, one tab per id, due date and grace period), `recordVoucher` (anyone may deliver; the agent's signature is checked on chain against the agent account's keys, and the limit, order and expiry are enforced), `recordSettlement` (owner only, capped at the voucher total recorded on chain), `markDelinquent` (owner only, refused before due date + grace or with nothing outstanding; freezes the tab), `viewTab` (D-020, D-022).
+- 13 contract tests on a local test chain, using vouchers signed with the real testnet agent key. `contracts/tab-ledger/ledger.sh build|test` runs them in a memory fence.
+- Testnet deployment: module `ee1907a4342ff226dad4432a528f98a317fbca3307f91714709d31c0e1ab84ad`, ledger `13057,0`. Vouchers recorded (tx `325c2120…33597e`, `44f1baff…e9a8e8`), settlement recorded (tx `80943cc5…3334b6`), delinquency recorded (tx `305899c5…c5a98a`); 17 fault dry runs refused as expected.
+- `spikes/d020_ledger_testnet.mjs` (deploy and trace on testnet), `spikes/sign_fixture_voucher.mjs` (writes the long-lived fixture vouchers).
+- `docs/genchi-2026-11-17-d020-d022.md` (evidence, fees per entrypoint), `docs/ishikawa-2026-11-16-session-freeze.md` (why two sessions froze, and the fix).
+- `contracts/.cargo/config.toml`: cargo capped at 2 jobs.
 - `facilitator/src/voucher.ts`: voucher format `x402-tab-voucher/1`, signing, wire encoding and verification against the agent's keys on chain (D-005). Replays, duplicates and out-of-order vouchers cannot change the total.
 - `facilitator/src/settlement.ts`: fee quote and minimum settlement from live chain parameters; carry-forward, closing and dust rules; a tab limit below the minimum is refused at open (D-015).
 - `facilitator/src/dunning.ts`: grace period and settlement-request schedule before delinquency; records whether a delinquent agent was unreachable or unresponsive (D-016).
@@ -16,6 +22,9 @@ Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Security**. Include 
 - `README.md`: problem, design, six Mermaid diagrams (context, components, trust boundaries, sequence, tab lifecycle, eligibility), status of what is built versus planned, roadmap and risks.
 
 ### Changed
+- **Voucher format `x402-tab-voucher/2`** (breaking): adds a `ledger:<index>,<subindex>` line, so a voucher verifies on one ledger instance only. New refusal `wrong_ledger`. `/1` vouchers are refused. Fixture vouchers re-signed.
+- ENGINEERING_DEBT: closed D-020; D-022 narrowed to the facilitator side; opened D-024 (when vouchers go on chain), D-025, D-026, D-027.
+- AGENT: contract toolchain install from the release binary, build commands, a rule against unfenced builds, verified facts of 17 Nov, current constraint moved to the facilitator service.
 - ENGINEERING_DEBT: closed D-005, D-015, D-016; opened D-020 to D-023.
 - BRIEF, AGENT, SKILLS, README: voucher fields, settlement and grace-period rules, status and test counts brought up to date.
 

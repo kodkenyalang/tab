@@ -8,6 +8,7 @@ Operating guide for any AI agent (or human) working in this repo. Read `BRIEF.md
 - **Report honestly.** If a test fails or a step was skipped, say so with the output.
 - **Record as you go.** Every user-visible change → `CHANGELOG.md`. Every shortcut or unverified assumption → `ENGINEERING_DEBT.md`.
 - **Ask before** anything outward-facing: upstream PRs, public deploys, posting in hackathon channels.
+- **Never let a build starve the machine.** The dev VM has 3.7 GiB RAM and 12 cores. Use prebuilt tool binaries where they exist; run Rust builds through `contracts/tab-ledger/ledger.sh` (memory-fenced, 2 jobs). Two sessions were lost on 16 Nov to an unfenced `cargo install` (`docs/ishikawa-2026-11-16-session-freeze.md`).
 
 ## Layout
 | Path | Purpose |
@@ -27,8 +28,22 @@ Operating guide for any AI agent (or human) working in this repo. Read `BRIEF.md
 | Unit tests only (offline) | `cd facilitator && npm run test:unit` |
 | Make a funded testnet account | see `spikes/README.md` |
 | Trace one tab end to end on testnet (sends one transfer) | `cd spikes && node d005_d015_d016_trace.mjs` (`--dry` to skip the transfer) |
+| Build the contract | `contracts/tab-ledger/ledger.sh build` → `concordium-out/module.wasm.v1` |
+| Contract tests (local test chain, real-key fixture vouchers) | `contracts/tab-ledger/ledger.sh test` (about 2 min the first time) |
+| Deploy the contract and trace a tab, settlement and delinquency on testnet | `cd spikes && node d020_ledger_testnet.mjs` (`--ledger 13057,0` to reuse an instance) |
+| Re-sign the fixture vouchers (after a voucher format change) | `cd spikes && node sign_fixture_voucher.mjs` |
 
 TypeScript runs directly on Node ≥ 22.18; there is no build step.
+
+### Contract toolchain
+Install `cargo-concordium` from its release binary, never with `cargo install` (that compiles ~300 crates and froze this VM twice):
+```bash
+gh release download releases/cargo-concordium/5.0.0 -R Concordium/concordium-smart-contract-tools -p cargo-concordium-x86_64-unknown-linux-gnu
+sha256sum cargo-concordium-x86_64-unknown-linux-gnu   # 2c35679ba33023a838feaca05d41e6fce8dcb6d7ca48ed7c60a283f832fa94ab
+install -m 755 cargo-concordium-x86_64-unknown-linux-gnu ~/.cargo/bin/cargo-concordium
+rustup target add wasm32v1-none
+```
+`contracts/.cargo/config.toml` caps cargo at 2 jobs. Arguments after `--` in `cargo concordium test` go to `cargo build`, not to the test binary (`--nocapture` there fails the build).
 
 ## Verified facts (13–14 Nov 2026 — re-check before relying on them)
 - `@concordium/web-sdk` 12.0.2, `@x402/concordium` 2.31.0, protocol 10.
@@ -37,6 +52,14 @@ TypeScript runs directly on Node ≥ 22.18; there is no build step.
 - Message signing: `sha256(address ‖ 8 zero bytes ‖ text)` with the account's keys; account nonces start at 1. The SDK's signature check throws on an unknown credential or key index, so wrap it and fail closed.
 - SDK value objects do not stringify to raw values: read `.microCcdAmount`, `.address`, `.value`.
 - Where the x402 spec and the package differ, the package is what runs.
+- `spikes/` and `facilitator/` each have their own copy of `@concordium/web-sdk`, and the SDK refuses value objects made by the other copy (`Unsupported account identifier`). In spikes, build SDK objects for the spikes client only; call product code with strings.
+
+## Verified facts (17 Nov 2026)
+- `cargo-concordium` 5.0.0, `concordium-std` 11.0.0, `concordium-smart-contract-testing` 5.0.0, Rust 1.99.1, target `wasm32v1-none`.
+- Testnet `tab-ledger`: module `ee1907a4…ab84ad`, instance **`13057,0`**, owner `deployer`. A plain local rebuild reproduces the module hash.
+- `check_account_signature` in a contract accepts the `signMessage` framing, so the contract and `voucher.ts` verify the same voucher bytes.
+- Fees (€0.00002 per energy): `recordVoucher` 1,521 energy = €0.0304; `openTab` €0.0242; `recordSettlement` €0.0226; `markDelinquent` €0.0222; module deploy €1.14. A refused call costs ~420 energy, a signature check ~790.
+- Contracts read time as block time. To test anything time-gated on testnet, wait on the finalized block's `blockSlotTime`, not the local clock.
 
 ## Principles and how each applies here
 
@@ -82,11 +105,12 @@ Each principle below is a working rule for Tab, not a slogan. ("Huawei IPD" appe
 - Make the wrong thing impossible, not merely discouraged:
   - network id is a typed constant; mainnet signing code path does not exist in this repo;
   - amounts are integer atomic units in a branded type — no floats, no bare numbers;
-  - the contract rejects `cumulativeAmount > limit` and non-increasing `seq`, regardless of what the facilitator does;
+  - the contract rejects `cumulativeAmount > limit` and non-increasing `seq`, regardless of what the facilitator does (built 17 Nov);
+  - the contract refuses delinquency before due date + grace, or with nothing outstanding, and a settlement record above what the agent signed for;
   - config is validated at startup; missing values crash early.
 
 ### 9. Theory of Constraints
-- Name the current bottleneck in the daily note and work only on it. Cleared: owner identity check (D-001, 13 Nov); voucher format, minimum settlement and offline-agent rules (D-005, D-015, D-016, 14 Nov). Current constraint: **the `tab-ledger` contract** — the toolchain is not installed, and D-020 and D-022 both wait on it. Next expected: facilitator HTTP endpoints and durable state.
+- Name the current bottleneck in the daily note and work only on it. Cleared: owner identity check (D-001, 13 Nov); voucher format, minimum settlement and offline-agent rules (D-005, D-015, D-016, 14 Nov); the `tab-ledger` contract with on-chain voucher check and delinquency (D-020, contract half of D-022, 17 Nov). Current constraint: **the facilitator as a running service** — HTTP endpoints, durable tab and dunning state, and a ledger client that calls the contract (D-022). Decide D-024 (when vouchers go on chain) first, because it shapes the ledger client.
 - Don't optimise UI or docs while the constraint is unresolved.
 
 ### 10. UNIX Philosophy

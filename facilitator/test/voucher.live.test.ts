@@ -16,7 +16,7 @@ const client = testnetClient();
 const reachable = await client.getConsensusStatus().then(() => true, () => false);
 const opts = { skip: reachable ? false : 'testnet node unreachable' };
 const v = signed.voucher;
-const terms: TabTerms = { network: v.network, tabId: v.tabId, agent: v.agent, payTo: v.payTo, asset: v.asset, limit: atomic(1000n) };
+const terms: TabTerms = { network: v.network, ledger: v.ledger, tabId: v.tabId, agent: v.agent, payTo: v.payTo, asset: v.asset, limit: atomic(1000n) };
 const check = { now: 1_800_000_000, price: atomic(1000n) };
 
 test('a voucher signed by the real agent key verifies against the keys on chain', opts, async () => {

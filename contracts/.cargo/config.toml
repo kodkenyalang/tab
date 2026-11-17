@@ -1,0 +1,7 @@
+# The dev machine is a WSL VM with 3.7 GiB RAM and 12 cores. Cargo's default (one rustc per core)
+# runs it out of memory and freezes the session (2026-11-16, twice). Two jobs is enough.
+[build]
+jobs = 2
+
+[profile.release]
+debug = false

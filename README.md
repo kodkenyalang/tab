@@ -4,7 +4,7 @@
 
 Built for the [Encode × Concordium Trusted Agents Hackathon](https://www.encodeclub.com/programmes/concordium-trusted-agents-hackathon) (build window opens 19 Nov 2026, submissions close 9 Dec 2026).
 
-> **Status: early. The decision logic is built; the service around it is not.** Built and tested: the owner-identity check, voucher signing and verification, the minimum-settlement rule and the offline-agent rules. One tab of 300 vouchers has been settled on testnet with one transfer, driven by a script. Not written yet: the ledger contract, the facilitator's HTTP endpoints and storage, and the demo. See [What works today](#what-works-today) and [Roadmap](#roadmap). Everything marked "measured" below was run on Concordium testnet on 13–14 Nov 2026; evidence is in [`docs/genchi-2026-11-13-d001-d002.md`](docs/genchi-2026-11-13-d001-d002.md) and [`docs/genchi-2026-11-14-d005-d015-d016.md`](docs/genchi-2026-11-14-d005-d015-d016.md).
+> **Status: early. The decision logic and the ledger contract are built; the service that connects them is not.** Built and tested: the owner-identity check, voucher signing and verification, the minimum-settlement rule, the offline-agent rules, and the `tab-ledger` contract, which checks the agent's voucher signature on chain and records settlement and delinquency. The contract is live on testnet as ledger `13057,0`. One tab of 300 vouchers has been settled on testnet with one transfer. Everything on testnet so far was driven by scripts. Not written yet: the facilitator's HTTP endpoints and storage, and the demo. See [What works today](#what-works-today) and [Roadmap](#roadmap). Everything marked "measured" below was run on Concordium testnet on 13–17 Nov 2026; evidence is in [`docs/genchi-2026-11-13-d001-d002.md`](docs/genchi-2026-11-13-d001-d002.md), [`docs/genchi-2026-11-14-d005-d015-d016.md`](docs/genchi-2026-11-14-d005-d015-d016.md) and [`docs/genchi-2026-11-17-d020-d022.md`](docs/genchi-2026-11-17-d020-d022.md).
 
 ---
 
@@ -90,7 +90,7 @@ flowchart TB
         Settle["settlement submit<br/>(planned)"]
     end
     subgraph Onchain["On-chain"]
-        Ledger["contracts/tab-ledger<br/>(planned)"]
+        Ledger["contracts/tab-ledger<br/>signature, limit, settlement, delinquency"]
         X402["@x402/concordium<br/>exact scheme, sponsored V1 tx"]
     end
 
@@ -105,6 +105,7 @@ flowchart TB
     Policy --> Settle
     Settle --> X402
     Settle --> Ledger
+    Vouch -. "same voucher bytes" .- Ledger
 ```
 
 Solid boxes without "(planned)" exist and are tested. The rest is designed in [`BRIEF.md`](BRIEF.md).
@@ -176,9 +177,24 @@ A voucher is a short text the agent signs with its account keys. It names the ne
 
 - **Cumulative:** each voucher states the running total, so only the latest one matters.
 - **Monotonic:** `seq` only goes up. Replays, duplicates and out-of-order arrival cannot increase what is owed.
-- **Capped:** a voucher above the tab limit is refused by the facilitator and, once the contract exists, by the contract too.
+- **Capped:** a voucher above the tab limit is refused by the facilitator and by the contract.
+- **Bound to one ledger:** the signed text names the ledger contract instance, so a voucher cannot be replayed on another one.
 
 Measured on testnet: 300 vouchers signed with a real account key verified in 0.9 s; a duplicate, an out-of-order replay, a forged amount, a wrong key and a reuse on another tab all left the total unchanged.
+
+### The ledger contract
+
+`contracts/tab-ledger` checks a voucher without trusting anyone. It rebuilds the signed text from its own stored terms and its own address, then asks the chain to check the signature against the agent account's keys. The facilitator and the contract verify identical bytes; on testnet both accepted the real agent's vouchers and the contract refused every forged or replayed one.
+
+| Entrypoint | Who | What the contract enforces |
+|---|---|---|
+| `openTab` | facilitator (owner) | one tab per id; due date in the future; grace period above zero |
+| `recordVoucher` | anyone | agent's signature, increasing `seq`, non-decreasing total, total ≤ limit, not expired, tab not frozen |
+| `recordSettlement` | facilitator | settled total never above the voucher total recorded on chain |
+| `markDelinquent` | facilitator | only after due date + grace period by block time, only with debt outstanding, only once; freezes the tab |
+| `viewTab` | anyone | read-only |
+
+Writing to the contract costs €0.022–0.030 per call, more than the €0.0127 transfer. So the contract is the enforcement and evidence path, not a log of every call: one record of the latest voucher proves the whole debt. When that record is written (only at delinquency and close, or at every settlement) is open as D-024.
 
 ### Tab lifecycle
 
@@ -194,7 +210,7 @@ stateDiagram-v2
     Due --> Settled: agent signs transfer, finalized
     Due --> Grace: agent has not signed (no new credit)
     Grace --> Settled: agent signs in time
-    Grace --> Frozen: grace period over
+    Grace --> Frozen: grace period over, markDelinquent on chain
     Frozen --> [*]: delinquency recorded (unreachable or unresponsive)
     Settled --> [*]
     Refused --> [*]
@@ -252,6 +268,8 @@ Mainnet providers today: 0 (Identity Provider 0), 1 Notabene, 2 Digital Trust So
 | Eligibility is a pure function | No network, clock or globals inside the decision, so every edge case is a unit test | `facilitator/test/eligibility.unit.test.ts` |
 | Fail closed | Any read error means no credit | `facilitator/src/chain.ts` |
 | Testnet only | No mainnet signing path exists in this repo | `facilitator/src/networks.ts` |
+| Contract checks the voucher itself | It rebuilds the text from its own state, so a facilitator bug cannot raise a limit or accept a forged voucher | 13 contract tests; testnet ledger `13057,0` |
+| Contract decides delinquency by block time | A facilitator cannot mark an agent delinquent early | `markDelinquent` refused before due + grace on testnet |
 
 ---
 
@@ -260,15 +278,15 @@ Mainnet providers today: 0 (Identity Provider 0), 1 Notabene, 2 Digital Trust So
 | Piece | State |
 |---|---|
 | Owner-identity eligibility check | **Built.** 13 tests |
-| Voucher format, signing and verification | **Built.** 24 tests, 4 of them live on testnet |
+| Voucher format (`/2`), signing and verification | **Built.** 27 tests, 6 of them live on testnet |
+| `tab-ledger` contract: on-chain voucher check, limit, settlement record, delinquency | **Built and deployed** to testnet (`13057,0`). 13 contract tests; 17 fault cases refused on testnet |
 | Minimum settlement and fee quote from chain parameters | **Built.** 12 tests. Quoted fee matched the fee charged on tx `1d3b75ac…d5ec10` |
-| Offline-agent rules (grace period, request schedule, delinquency kind) | **Built** as decision logic, 16 tests. Nothing sends the requests or stores the state yet |
+| Offline-agent rules (grace period, request schedule, delinquency kind) | **Built** as decision logic, 16 tests, and on chain as `markDelinquent`. Nothing sends the requests or stores the state yet |
 | One tab of 300 vouchers settled with one transfer on testnet | **Done** by a script (`spikes/d005_d015_d016_trace.mjs`) that drives the code above, not by a running service |
 | Read-only chain access, pinned testnet constants | **Built** |
 | First sponsored x402 payment on testnet | **Done** via the upstream package (`spikes/d002_exact.mjs`) |
 | Scripted testnet account creation and faucet | **Done** (`spikes/mk_account.mjs`) |
-| Facilitator HTTP endpoints, voucher store, settlement submission | Not built |
-| `tab-ledger` contract | Not built. The Rust contract toolchain is not installed yet |
+| Facilitator HTTP endpoints, voucher store, settlement submission, ledger client | Not built |
 | Agent client, demo seller and agent | Not built |
 | x402 `batch-settlement` binding spec for Concordium | Not written |
 
@@ -283,7 +301,10 @@ tab/
 ├── SKILLS.md                tools and knowledge needed
 ├── ENGINEERING_DEBT.md      open shortcuts and unknowns, closed items with evidence
 ├── CHANGELOG.md
-├── contracts/tab-ledger/    Rust contract (planned)
+├── contracts/tab-ledger/    Rust contract: on-chain voucher check, limits, settlement, delinquency
+│   ├── src/lib.rs
+│   ├── tests/ledger.rs      13 tests on a local test chain
+│   └── ledger.sh            build | test (memory-fenced)
 ├── facilitator/
 │   ├── src/
 │   │   ├── eligibility.ts   pure owner-credit decision
@@ -310,11 +331,18 @@ Needs Node 22.18 or newer (it runs TypeScript directly; there is no build step).
 ```bash
 cd facilitator
 npm install
-npm test          # 54 unit tests + 11 live tests against Concordium testnet
+npm test          # 55 unit tests + 11 live tests against Concordium testnet
 npm run test:unit # offline only
 ```
 
 Live tests skip themselves if the testnet node is unreachable.
+
+The contract needs Rust and `cargo-concordium` 5.0.0. Install the release binary rather than building it (see "Contract toolchain" in [`AGENT.md`](AGENT.md)), then:
+
+```bash
+contracts/tab-ledger/ledger.sh test    # 13 tests, about 2 min the first time
+contracts/tab-ledger/ledger.sh build   # concordium-out/module.wasm.v1
+```
 
 To reproduce the payment and fee measurements, you need funded testnet accounts. See [`spikes/README.md`](spikes/README.md) (`mk_account.mjs` creates an identity and account in about 40 s; the faucet gives 20,000 test CCD once per account). Keys are written to `spikes/.secrets/`, which is gitignored. **Testnet only. Never reuse these keys anywhere else.**
 
@@ -328,8 +356,9 @@ Dates are from the hackathon calendar. Gates and kill criteria are in [`BRIEF.md
 |---|---|
 | 13 Nov | Done: D-001 (identity check), D-002 (sponsored payment), D-003, D-004, D-010 |
 | 14 Nov | Done: D-005 (voucher format), D-015 (minimum settlement), D-016 (offline-agent rules). One 300-voucher tab settled on testnet by script |
-| By 22 Nov | Facilitator endpoints: a voucher verified and a tab settled through a running service. Hackathon Checkpoint 1 |
-| 23–29 Nov | Contract (including on-chain voucher check, D-020), eligibility wired to the registry, settlement requests and durable state (D-022) |
+| 17 Nov | Done: D-020, the `tab-ledger` contract with on-chain voucher check, settlement record and delinquency, live on testnet |
+| By 22 Nov | Decide D-024. Facilitator endpoints: a voucher verified and a tab settled through a running service. Hackathon Checkpoint 1 |
+| 23–29 Nov | Ledger client in the facilitator, eligibility wired to the registry, agent token id on the ledger (D-026), settlement requests and durable state (D-022) |
 | 30 Nov–5 Dec | Demo apps, binding spec draft, failure tests (kill the facilitator mid-settlement, duplicate vouchers, RPC down) |
 | 6–9 Dec | Feature freeze 6 Dec. Video, write-up, submission |
 
@@ -342,8 +371,9 @@ Dates are from the hackathon calendar. Gates and kill criteria are in [`BRIEF.md
 - **The recourse is not demoable.** The court-order disclosure step is the core of why this only works on Concordium, but it cannot be shown live. The video will explain it and show the part that is demoable: a delinquency record on-chain.
 - **Testnet identity is not real KYC.** The testnet identity provider issues an identity for any typed-in data. The demo proves the mechanism, not real-world verification.
 - **The facilitator absorbs the fee.** The sponsor pays up to 5% of each settlement and records it as owed by the seller. Nothing collects it yet.
-- **Offline-agent handling is rules, not a service.** The grace period and request schedule are decided and tested, but nothing sends the requests, stores the state or writes delinquency on-chain yet.
-- **The contract cannot check vouchers yet.** Vouchers are verified off-chain only; verifying the same signature inside the ledger contract is unproven.
+- **Offline-agent handling is rules, not a service.** The grace period and request schedule are decided and tested, and the contract can record delinquency, but nothing sends the requests, stores the state or calls the contract yet.
+- **Settlement records are attested, not proven.** A contract cannot see account transfers, so `recordSettlement` is the facilitator's statement plus a transfer hash anyone can check. The contract caps it at what the agent signed for.
+- **Writing to the contract costs more than a transfer.** €0.03 to record a voucher against €0.0127 to settle. When to write is open (D-024).
 - **Cross-seller exposure is not tracked.** One owner could open tabs with many sellers. Out of scope for now.
 - **No audit.** Nothing here should hold real funds.
 
@@ -360,6 +390,8 @@ The full list, with owners and due dates, is in [`ENGINEERING_DEBT.md`](ENGINEER
 | [`ENGINEERING_DEBT.md`](ENGINEERING_DEBT.md) | What is unfinished or unverified |
 | [`docs/genchi-2026-11-13-d001-d002.md`](docs/genchi-2026-11-13-d001-d002.md) | On-chain evidence: identity check, first sponsored payment, fees |
 | [`docs/genchi-2026-11-14-d005-d015-d016.md`](docs/genchi-2026-11-14-d005-d015-d016.md) | On-chain evidence: vouchers, minimum settlement, offline agent, the 300-voucher settlement |
+| [`docs/genchi-2026-11-17-d020-d022.md`](docs/genchi-2026-11-17-d020-d022.md) | On-chain evidence: the ledger contract, its fees, and every refusal on testnet |
+| [`docs/ishikawa-2026-11-16-session-freeze.md`](docs/ishikawa-2026-11-16-session-freeze.md) | Why two work sessions froze, and how builds are fenced now |
 | [`docs/a3-voucher-format.md`](docs/a3-voucher-format.md) | What a voucher is and how it is verified |
 | [`docs/a3-settlement-policy.md`](docs/a3-settlement-policy.md) | Minimum settlement, who pays the fee, grace period |
 | [`SKILLS.md`](SKILLS.md) | Tools and knowledge needed |

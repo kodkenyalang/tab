@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { atomic } from '../facilitator/src/amount.ts';
 import { testnetClient, fetchAccountKeys, fetchFeeRates } from '../facilitator/src/chain.ts';
-import { signVoucher, verifyVoucher, applyVoucher, toWire, voucherMessage } from '../facilitator/src/voucher.ts';
+import { signVoucher, verifyVoucher, applyVoucher, voucherMessage } from '../facilitator/src/voucher.ts';
 import { quoteFee, decideSettlement, assertLimitCoversMinimum } from '../facilitator/src/settlement.ts';
 import * as D from '../facilitator/src/dunning.ts';
 
@@ -42,7 +42,8 @@ const CALLS = 300;
 const price = atomic((quote.minSettle * 102n) / 100n / BigInt(CALLS) + 1n);
 const limit = atomic(price * BigInt(CALLS + 5)); // head-room so the fault cases below reach the signature check
 assertLimitCoversMinimum(limit, quote);
-const terms = { network, tabId: crypto.randomBytes(16).toString('hex'), agent: agent.address, payTo: seller.address, asset: 'CCD', limit };
+const LEDGER = '0,0'; // no ledger instance is deployed on testnet yet (D-020); the facilitator-side checks do not depend on it
+const terms = { network, ledger: LEDGER, tabId: crypto.randomBytes(16).toString('hex'), agent: agent.address, payTo: seller.address, asset: 'CCD', limit };
 log('tab', j(terms), 'price per call', price.toString());
 try { assertLimitCoversMinimum(atomic(quote.minSettle - 1n), quote); log('FAIL: small limit accepted'); } catch (e) { log('D-015 limit below minimum refused at open:', e.message); }
 
@@ -51,7 +52,7 @@ const agentKeys = await fetchAccountKeys(fnode, agent.address);
 log('D-005 agent keys from chain', j(agentKeys.accountCredentials[0].value.contents.credentialPublicKeys), 'threshold', agentKeys.accountThreshold);
 const agentSigner = buildBasicAccountSigner(agent.signKey);
 const now = () => Math.floor(Date.now() / 1000);
-const mk = (seq, total, over = {}) => ({ network, tabId: terms.tabId, agent: agent.address, payTo: seller.address, asset: 'CCD', seq, cumulativeAmount: atomic(total), expiry: now() + 3600, ...over });
+const mk = (seq, total, over = {}) => ({ network, ledger: LEDGER, tabId: terms.tabId, agent: agent.address, payTo: seller.address, asset: 'CCD', seq, cumulativeAmount: atomic(total), expiry: now() + 3600, ...over });
 let progress = { latest: null };
 const offer = async (sv, keys = agentKeys) => { const v = await verifyVoucher(sv, terms, progress, keys, { now: now(), price }); progress = applyVoucher(progress, sv, v); return v; };
 const t0 = Date.now();
@@ -85,9 +86,7 @@ await fault('expired', await signVoucher(mk(CALLS + 1, before + price, { expiry:
   log('D-005 fault: signature reused on another tab ->', v.ok ? 'ok' : v.reason);
 }
 
-// a long-lived signed voucher for the keyless live test (signatures are public material)
-const fixture = await signVoucher({ network, tabId: '7ab00000000000000000000000000001', agent: agent.address, payTo: seller.address, asset: 'CCD', seq: 1, cumulativeAmount: atomic(1000n), expiry: 4102444800 }, agentSigner);
-fs.writeFileSync(new URL('../facilitator/test/fixtures.voucher.testnet.json', import.meta.url), JSON.stringify({ _note: 'Voucher signed 2026-11-14 with the real testnet agent account key by spikes/d005_d015_d016_trace.mjs. Public material: a signature, no key.', ...toWire(fixture) }, null, 2) + '\n');
+// The long-lived fixture voucher for the keyless tests is written by sign_fixture_voucher.mjs.
 
 // ---------- D-015: what to do with small tabs ----------
 log('D-015 decide: 300-call tab, period end ->', j(decideSettlement(total(), quote, false)));
