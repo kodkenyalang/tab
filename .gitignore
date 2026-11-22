@@ -15,3 +15,8 @@ dist/
 
 # local test wallets
 .secrets/
+
+# facilitator state
+*.db
+*.db-wal
+*.db-shm

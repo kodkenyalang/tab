@@ -191,3 +191,11 @@ test('a voucher digest can never equal a transaction digest: the nonce slot is z
   const sv = await signVoucher(voucher(1, 10n), { getSignatureCount: () => 1n, sign: async (d) => { assert.deepEqual(Buffer.from(d), Buffer.from(digest)); return signer.sign(d); } });
   assert.ok(sv.signature[0][0]);
 });
+
+test('minExpiry: a voucher that would expire before it can be recorded at delinquency is refused (D-024)', async () => {
+  const sv = await signVoucher(voucher(1, 100n, { expiry: now + 600 }), signer);
+  const r = await verifyVoucher(sv, terms, empty, chainKeys, { ...opts, minExpiry: now + 601 });
+  assert.equal(!r.ok && r.reason, 'voucher_expiry_too_soon');
+  const ok = await verifyVoucher(sv, terms, empty, chainKeys, { ...opts, minExpiry: now + 600 });
+  assert.equal(ok.ok, true);
+});

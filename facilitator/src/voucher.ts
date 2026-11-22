@@ -143,6 +143,7 @@ export type VoucherRefusal =
   | 'wrong_pay_to'
   | 'wrong_asset'
   | 'voucher_expired'
+  | 'voucher_expiry_too_soon'
   | 'voucher_stale'
   | 'seq_conflict'
   | 'amount_decreased'
@@ -161,6 +162,11 @@ export type VerifyOptions = {
   now: number;
   /** Price of the call this voucher pays for. The running total must rise by at least this. */
   price: Atomic;
+  /**
+   * Earliest acceptable expiry (unix seconds). The tab-ledger contract refuses an expired voucher,
+   * so a voucher that must be recordable at delinquency has to outlive due date + grace (D-024).
+   */
+  minExpiry?: number;
 };
 
 /**
@@ -187,6 +193,7 @@ export async function verifyVoucher(
   if (v.payTo !== terms.payTo) return no('wrong_pay_to', 'voucher names a different seller than the tab');
   if (v.asset !== terms.asset) return no('wrong_asset', `this tab is in ${terms.asset}`);
   if (v.expiry <= opts.now) return no('voucher_expired', 'sign a new voucher with a later expiry');
+  if (opts.minExpiry !== undefined && v.expiry < opts.minExpiry) return no('voucher_expiry_too_soon', `expiry must be at least ${opts.minExpiry}`);
 
   const duplicate = last !== null && v.seq === last.seq;
   if (last !== null && v.seq < last.seq) return no('voucher_stale', `latest accepted seq is ${last.seq}; sign seq ${last.seq + 1}`);

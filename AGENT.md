@@ -24,6 +24,8 @@ Operating guide for any AI agent (or human) working in this repo. Read `BRIEF.md
 ## Commands
 | Task | Command |
 |---|---|
+| Run the facilitator service (testnet) | `cd facilitator && TAB_LEDGER=13057,0 TAB_OPERATOR_KEY=../spikes/.secrets/deployer.account.json TAB_SPONSOR_KEY=../spikes/.secrets/sponsor.account.json npm start` (listens on 127.0.0.1:4020; env vars in `src/main.ts`) |
+| Trace the running service end to end on testnet (open, 300 vouchers, kill -9, crash after submit, settle, delinquency) | `cd spikes && node d024_service_testnet.mjs` (about 2½ min) |
 | Run all facilitator tests (unit + live testnet) | `cd facilitator && npm test` |
 | Unit tests only (offline) | `cd facilitator && npm run test:unit` |
 | Make a funded testnet account | see `spikes/README.md` |
@@ -33,7 +35,7 @@ Operating guide for any AI agent (or human) working in this repo. Read `BRIEF.md
 | Deploy the contract and trace a tab, settlement and delinquency on testnet | `cd spikes && node d020_ledger_testnet.mjs` (`--ledger 13057,0` to reuse an instance) |
 | Re-sign the fixture vouchers (after a voucher format change) | `cd spikes && node sign_fixture_voucher.mjs` |
 
-TypeScript runs directly on Node ≥ 22.18; there is no build step.
+TypeScript runs directly on Node ≥ 22.18; there is no build step. Node only strips types, so TypeScript parameter properties (`constructor(private x)`) and `enum` fail at load time: declare fields explicitly.
 
 ### Contract toolchain
 Install `cargo-concordium` from its release binary, never with `cargo install` (that compiles ~300 crates and froze this VM twice):

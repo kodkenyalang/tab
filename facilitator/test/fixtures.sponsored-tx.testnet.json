@@ -1,0 +1,36 @@
+{
+  "_note": "Sponsored V1 CCD transfer, finalized on testnet 21 Nov 2026 (genchi D-024). Public data only. getAccountTransactionHash() of it gives sdkHash; the chain reports chainHash.",
+  "chainHash": "743d88339a348bb5fa881e632928848c39121f86d46909dd6b4abba7480dfffd",
+  "sdkHash": "baaa09524c4fc7d83340a69a00ccf0ed6a72cf8bfd3fc2d2d640702f9086e779",
+  "signedTransaction": {
+    "version": 1,
+    "signatures": {
+      "sender": {
+        "0": {
+          "0": "f1aa12c3153144307d6f86080f2a7d94eddc9e09e1fa93bd305e07328beeaff27c6bbe318612d68ecc9e7202c6c0930fe9a3c44cabc1a691a74b6632aa2b470c"
+        }
+      },
+      "sponsor": {
+        "0": {
+          "0": "3a6e9f724d46bdffbef1651b5786ad5cdfb3da3af9f7561fa291a9cecf2077b80c016de22c54c47262deb4246eb190456355d887e4ac07841f355b8e38d72e0d"
+        }
+      }
+    },
+    "header": {
+      "sender": "4pQRX8s97sBYxgMCT6voX14qtvQtFZrsVsbteyNmm98hmnEQB3",
+      "nonce": 4,
+      "expiry": 1795263604,
+      "executionEnergyAmount": 300,
+      "numSignatures": 1,
+      "sponsor": {
+        "account": "3D4LnJyPMMTfnPgzya5VHqPWd9X6oogDuJxZ6Jn2DS8CCbe5QS",
+        "numSignatures": 1
+      }
+    },
+    "payload": {
+      "type": "transfer",
+      "toAddress": "34Z1c3ctjxkiedTWDJRRN22g71iu7iYg6gAfnXuHkbAA3z4HG3",
+      "amount": "101516700"
+    }
+  }
+}

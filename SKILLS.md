@@ -47,7 +47,8 @@ The `build_*` tools only build transactions; signing happens in the wallet. Alwa
 | Concordium identity | Identity providers, account credentials, ZK attribute proofs, disclosure process (2-of-3 Privacy Guardians, court order) | Concordium identity docs |
 | Agent Registry | CIS-8004 state and entrypoints, badge extension, card hash check | Agent Registry docs |
 | A2A v1.0 | AgentCard fields, extensions mechanism | a2a-protocol.org spec |
-| Distributed-systems basics | Idempotency, monotonic counters, finality vs submission | AGENT.md §4 |
+| Distributed-systems basics | Idempotency, monotonic counters, finality vs submission, write-ahead of a transaction hash | AGENT.md §4, `facilitator/src/service.ts` |
+| Node built-ins | `node:sqlite` (`DatabaseSync`, experimental in Node 22, no dependency), `node:http`, `node:test`. Type stripping refuses TypeScript parameter properties and enums | `facilitator/src/store.ts` |
 
 ## 4. Gaps to close first
 1. ~~Reading an account's identity credential from chain (D-001)~~ — done 13 Nov; see `facilitator/src/eligibility.ts`.
@@ -55,6 +56,7 @@ The `build_*` tools only build transactions; signing happens in the wallet. Alwa
 3. ~~Signing and verifying an arbitrary message with a Concordium account key (D-005)~~ — done 14 Nov; see `facilitator/src/voucher.ts`.
 4. ~~Rust contract testing with `concordium-smart-contract-testing`~~ — done 17 Nov; install `cargo-concordium` from its release binary (AGENT.md).
 5. ~~Verifying an account signature inside a contract (D-020)~~ — done 17 Nov; see `contracts/tab-ledger/src/lib.rs`.
-6. Running the facilitator as an HTTP service with durable state (D-022).
+6. ~~Running the facilitator as an HTTP service with durable state (D-022)~~: done 21 Nov; see `facilitator/src/service.ts` and `docs/genchi-2026-11-22-d024-skeleton.md`.
+7. Reading the agent's owner and Active status from the CIS-8004 registry, and putting the token id on the ledger (D-026).
 
 Workshops in the hackathon programme cover registry (Workshop 2) and x402 (Workshop 3) — attend or watch both before 19 Nov.
