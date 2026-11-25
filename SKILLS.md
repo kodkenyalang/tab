@@ -45,7 +45,7 @@ The `build_*` tools only build transactions; signing happens in the wallet. Alwa
 | Test accounts | Scripted identity + account creation and faucet on testnet | `spikes/README.md` |
 | Concordium contracts | Rust + `concordium-std` 11, `cargo concordium build/test` (5.0.0, target `wasm32v1-none`), `check_account_signature`, block time as the contract's clock. We deploy with `@concordium/web-sdk` from a script, not `concordium-client` | `contracts/tab-ledger`, `spikes/d020_ledger_testnet.mjs`, AGENT.md "Contract toolchain" |
 | Concordium identity | Identity providers, account credentials, ZK attribute proofs, disclosure process (2-of-3 Privacy Guardians, court order) | Concordium identity docs |
-| Agent Registry | CIS-8004 state and entrypoints, badge extension, card hash check | Agent Registry docs |
+| Agent Registry | CIS-8004 state and entrypoints, badge extension, card hash check. `agentOf(TokenIdU64)` on contract `CIS-8004` returns owner, wallet and status; a badge is the Base58Check CIS-2 token address (`tokenAddressFromBase58`) | docs.concordium.com technical-reference/agent-registry; `facilitator/src/registry.ts`; `docs/a3-eligibility.md` |
 | A2A v1.0 | AgentCard fields, extensions mechanism | a2a-protocol.org spec |
 | Distributed-systems basics | Idempotency, monotonic counters, finality vs submission, write-ahead of a transaction hash | AGENT.md §4, `facilitator/src/service.ts` |
 | Node built-ins | `node:sqlite` (`DatabaseSync`, experimental in Node 22, no dependency), `node:http`, `node:test`. Type stripping refuses TypeScript parameter properties and enums | `facilitator/src/store.ts` |
@@ -57,6 +57,7 @@ The `build_*` tools only build transactions; signing happens in the wallet. Alwa
 4. ~~Rust contract testing with `concordium-smart-contract-testing`~~ — done 17 Nov; install `cargo-concordium` from its release binary (AGENT.md).
 5. ~~Verifying an account signature inside a contract (D-020)~~ — done 17 Nov; see `contracts/tab-ledger/src/lib.rs`.
 6. ~~Running the facilitator as an HTTP service with durable state (D-022)~~: done 21 Nov; see `facilitator/src/service.ts` and `docs/genchi-2026-11-22-d024-skeleton.md`.
-7. Reading the agent's owner and Active status from the CIS-8004 registry, and putting the token id on the ledger (D-026).
+7. ~~Reading the agent's owner and Active status from the CIS-8004 registry, and putting the token id on the ledger (D-026)~~: built 25 Nov, straight from the contract with its embedded schema (`facilitator/src/registry.ts`); testnet run pending (D-032).
+8. Running a verifiable contract build: `contracts/tab-ledger/ledger.sh verifiable` (AGENT.md "Contract toolchain").
 
 Workshops in the hackathon programme cover registry (Workshop 2) and x402 (Workshop 3) — attend or watch both before 19 Nov.

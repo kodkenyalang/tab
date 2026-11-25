@@ -9,7 +9,9 @@ import path from 'node:path';
 import { AccountAddress, buildBasicAccountSigner } from '@concordium/web-sdk';
 import { atomic } from '../src/amount.ts';
 import type { ExactRequirements, Settler } from '../src/exact.ts';
-import { LedgerRejected, type Ledger, type LedgerTab, type OnChainTerms } from '../src/ledger.ts';
+import { LedgerRejected, type AgentRecord, type Ledger, type LedgerTab, type OnChainTerms } from '../src/ledger.ts';
+import type { Notifier, TabDueEvent } from '../src/notify.ts';
+import type { Registry, RegistryAgent } from '../src/registry.ts';
 import { quoteFee } from '../src/settlement.ts';
 import { DEFAULT_SERVICE_CONFIG, TabError, TabService, type ChainReader, type TxStatus } from '../src/service.ts';
 import { TabStore } from '../src/store.ts';
@@ -21,6 +23,7 @@ const rates = { euroPerEnergy: { numerator: 1n, denominator: 50000n }, microCcdP
 const QUOTE = quoteFee(rates); // fee 4,239,269 µCCD, minimum 84,785,380 µCCD
 const LIMIT = 100_000_000n;
 const PRICE = 1_000_000n;
+const TOKEN = 42n;
 
 function keypair() {
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
@@ -37,7 +40,9 @@ const agentKeys = {
 class FakeLedger implements Ledger {
   readonly address = '13057,0';
   tabs = new Map<string, LedgerTab>();
+  agents = new Map<bigint, AgentRecord>();
   writes: string[] = [];
+  opened: OnChainTerms[] = [];
   failOpen: 'reject' | 'network' | null = null;
   private clock: () => number;
   constructor(clock: () => number) { this.clock = clock; }
@@ -46,7 +51,10 @@ class FakeLedger implements Ledger {
     if (this.failOpen === 'reject') throw new LedgerRejected('openTab', 'BadTerms');
     if (t.dueAt <= this.clock() / 1000) throw new LedgerRejected('openTab', 'BadTerms');
     if (this.tabs.has(t.tabId)) throw new LedgerRejected('openTab', 'TabExists');
-    this.tabs.set(t.tabId, { agent: t.agent, payTo: t.payTo, asset: t.asset, limit: t.limit, seq: 0n, cumulativeAmount: 0n, dueAt: BigInt(t.dueAt), graceSeconds: BigInt(t.graceSeconds), settledAmount: 0n, delinquent: null });
+    this.opened.push(t);
+    const a = this.agents.get(t.agentToken) ?? { tabsOpened: 0n, delinquencies: 0n, delinquentOutstanding: 0n, lastDelinquentTab: null };
+    this.agents.set(t.agentToken, { ...a, tabsOpened: a.tabsOpened + 1n });
+    this.tabs.set(t.tabId, { agentToken: t.agentToken, agent: t.agent, owner: t.owner, payTo: t.payTo, asset: t.asset, limit: t.limit, seq: 0n, cumulativeAmount: 0n, dueAt: BigInt(t.dueAt), graceSeconds: BigInt(t.graceSeconds), settledAmount: 0n, delinquent: null });
     if (this.failOpen === 'network') throw new Error('deadline exceeded');
     return this.w('openTab');
   }
@@ -58,7 +66,18 @@ class FakeLedger implements Ledger {
     t.seq = BigInt(sv.voucher.seq); t.cumulativeAmount = sv.voucher.cumulativeAmount;
     return this.w('recordVoucher');
   }
-  async recordSettlement(tabId: string, amount: bigint) { this.tabs.get(tabId)!.settledAmount += amount; return this.w('recordSettlement'); }
+  failRecordSettlement = false;
+  async recordSettlement(tabId: string, amount: bigint) {
+    if (this.failRecordSettlement) throw new Error('node down');
+    const t = this.tabs.get(tabId)!;
+    if (amount === 0n || t.settledAmount + amount > t.cumulativeAmount) throw new LedgerRejected('recordSettlement', 'SettlementTooLarge');
+    t.settledAmount += amount;
+    if (t.delinquent) {
+      const a = this.agents.get(t.agentToken)!;
+      this.agents.set(t.agentToken, { ...a, delinquentOutstanding: a.delinquentOutstanding > amount ? a.delinquentOutstanding - amount : 0n });
+    }
+    return this.w('recordSettlement');
+  }
   async markDelinquent(tabId: string, kind: 'unreachable' | 'unresponsive') {
     const t = this.tabs.get(tabId)!;
     const now = BigInt(Math.floor(this.clock() / 1000));
@@ -67,14 +86,20 @@ class FakeLedger implements Ledger {
     const outstanding = t.cumulativeAmount - t.settledAmount;
     if (outstanding === 0n) throw new LedgerRejected('markDelinquent', 'NothingOutstanding');
     t.delinquent = { kind, at: now, outstanding };
+    const a = this.agents.get(t.agentToken)!;
+    this.agents.set(t.agentToken, { ...a, delinquencies: a.delinquencies + 1n, delinquentOutstanding: a.delinquentOutstanding + outstanding, lastDelinquentTab: tabId });
     return this.w('markDelinquent');
   }
   async viewTab(tabId: string) { return this.tabs.get(tabId) ?? null; }
+  failViewAgent = false;
+  async viewAgent(token: bigint) { if (this.failViewAgent) throw new Error('node down'); return this.agents.get(token) ?? null; }
 }
 
 class FakeSettler implements Settler {
   readonly sponsor = fx.sponsor;
-  mode: 'ok' | 'reject_unsent' | 'lost_after_submit' = 'ok';
+  mode: 'ok' | 'reject_unsent' | 'lost_after_submit' | 'hash_mismatch' = 'ok';
+  /** Nonce of the agent's transfer, as the write-ahead hook reports it. */
+  nonce: number | null = 5;
   submitted: string[] = [];
   requirements(amount: bigint, payTo: string, asset: string): ExactRequirements {
     return { scheme: 'exact', network: NET, amount: amount.toString(), asset, payTo, maxTimeoutSeconds: 300, extra: { feePayer: this.sponsor } };
@@ -83,24 +108,48 @@ class FakeSettler implements Settler {
     if (p.amount !== req.amount) return { isValid: false, invalidReason: 'amount_mismatch', payer: p.payer };
     return { isValid: true, payer: p.payer };
   }
-  async settle(p: any, _req: ExactRequirements, beforeSubmit: (h: string, e: number) => void) {
+  async settle(p: any, _req: ExactRequirements, beforeSubmit: (h: string, e: number, n: number | null) => void) {
     if (this.mode === 'reject_unsent') return { success: false, transaction: '', errorReason: 'submission_failed: nonce' };
-    const h = crypto.createHash('sha256').update(JSON.stringify(p)).digest('hex');
-    beforeSubmit(h, 2_000_000_000);
+    let h = crypto.createHash('sha256').update(JSON.stringify(p)).digest('hex');
+    beforeSubmit(h, 2_000_000_000, this.nonce);
+    if (this.mode === 'hash_mismatch') {
+      // writeAheadSubmit: the node reported another hash; the hook runs again with it (D-030).
+      h = crypto.createHash('sha256').update(h).digest('hex');
+      beforeSubmit(h, 2_000_000_000, this.nonce);
+    }
     this.submitted.push(h);
     if (this.mode === 'lost_after_submit') return { success: false, transaction: h, errorReason: 'finalization_failed: deadline' };
     return { success: true, transaction: h, payer: p.payer };
   }
 }
 
-function setup(opts: { eligible?: boolean; db?: string } = {}) {
+class FakeRegistry implements Registry {
+  readonly address = '12802,0';
+  agents = new Map<bigint, RegistryAgent>([[TOKEN, { tokenId: TOKEN, owner: fx.agent, agentWallet: null, status: 'Active' }]]);
+  down = false;
+  reads = 0;
+  async agent(id: bigint) { this.reads++; if (this.down) throw new Error('node down'); return this.agents.get(id) ?? null; }
+}
+
+class FakeNotifier implements Notifier {
+  sent: { url: string; event: TabDueEvent }[] = [];
+  ok = true;
+  async notify(url: string, event: TabDueEvent) { this.sent.push({ url, event }); return this.ok ? { delivered: true, status: 204 } : { delivered: false, error: 'connect ECONNREFUSED' }; }
+}
+
+function setup(opts: { eligible?: boolean; db?: string; config?: Partial<typeof DEFAULT_SERVICE_CONFIG> } = {}) {
   let now = 1_800_000_000_000;
   const clock = { now: () => now, advance: (ms: number) => { now += ms; } };
   const ledger = new FakeLedger(clock.now);
   const settler = new FakeSettler();
   const txs = new Map<string, TxStatus>();
+  const registry = new FakeRegistry();
+  const notifier = new FakeNotifier();
+  const asked: string[] = [];
+  const nonce = { next: 5 };
   const chain: ChainReader = {
-    ownerVerdict: async () => opts.eligible === false
+    nextNonce: async () => nonce.next,
+    ownerVerdict: async (owner) => (asked.push(owner), opts.eligible === false)
       ? { eligible: false, reasons: ['credential_expires_before_settlement', 'not_enough_valid_credentials'], validCredentials: 0, threshold: 1, earliestValidTo: null }
       : { eligible: true, reasons: [], validCredentials: 1, threshold: 1, earliestValidTo: '202711' },
     accountKeys: async () => agentKeys,
@@ -108,13 +157,13 @@ function setup(opts: { eligible?: boolean; db?: string } = {}) {
     transactionStatus: async (h) => txs.get(h) ?? 'absent',
   };
   const store = new TabStore(opts.db ?? ':memory:');
-  const svc = new TabService({ store, chain, ledger, settler, now: clock.now, config: { ...DEFAULT_SERVICE_CONFIG, network: NET } });
-  return { svc, store, ledger, settler, clock, txs, chain };
+  const svc = new TabService({ store, chain, registry, ledger, settler, notifier, now: clock.now, config: { ...DEFAULT_SERVICE_CONFIG, ...opts.config, network: NET } });
+  return { svc, store, ledger, settler, clock, txs, chain, registry, notifier, asked, nonce };
 }
 
 type Env = ReturnType<typeof setup>;
 async function openTab(e: Env, extra: Record<string, unknown> = {}) {
-  return e.svc.open({ agent: fx.agent, payTo: fx.seller, limit: LIMIT.toString(), dueInSeconds: 3600, graceSeconds: 600, ...extra });
+  return e.svc.open({ agent: fx.agent, agentTokenId: TOKEN.toString(), payTo: fx.seller, limit: LIMIT.toString(), dueInSeconds: 3600, graceSeconds: 600, ...extra });
 }
 async function voucherFor(tpl: { network: string; ledger: string; tabId: string; agent: string; payTo: string; asset: string; minExpiry: number }, seq: number, total: bigint, over: Partial<Voucher> = {}) {
   const { minExpiry, ...base } = tpl;
@@ -149,9 +198,9 @@ test('open: the same openKey returns the same tab and opens nothing new', async 
   assert.deepEqual(e.ledger.writes, ['openTab']);
 });
 
-test('open: refuses an owner other than the agent, a limit below the minimum, and bad terms', async () => {
+test('open: refuses a claimed owner that is not the registry owner, a limit below the minimum, and bad terms', async () => {
   const e = setup();
-  await assert.rejects(openTab(e, { owner: fx.sponsor }), (err: TabError) => err.code === 'owner_unverified');
+  await assert.rejects(openTab(e, { owner: fx.sponsor }), (err: TabError) => err.code === 'owner_mismatch' && err.status === 400);
   await assert.rejects(openTab(e, { limit: (QUOTE.minSettle - 1n).toString() }), (err: TabError) => err.code === 'limit_below_minimum');
   await assert.rejects(openTab(e, { limit: '1.5' }), (err: TabError) => err.code === 'bad_request');
   await assert.rejects(openTab(e, { graceSeconds: 0 }), (err: TabError) => err.code === 'bad_request');
@@ -345,6 +394,7 @@ test('delinquency waits for the contract clock when the local clock is ahead', a
   // Pretend block time lags: the fake ledger reads a clock 10 s behind.
   const lag = new FakeLedger(() => e.clock.now() - 10_000);
   lag.tabs = e.ledger.tabs;
+  lag.agents = e.ledger.agents;
   (e.svc as any).d.ledger = lag;
   assert.deepEqual((await e.svc.tick()).map((a) => a.action), ['waiting_for_block_time']);
   e.clock.advance(10_000);
@@ -380,4 +430,256 @@ test('a seller can ask for the latest voucher on chain at any time; asking twice
   assert.ok(a.txHash);
   assert.equal(b.txHash, null);
   assert.deepEqual(e.ledger.writes, ['openTab', 'recordVoucher']);
+});
+
+// ---------------------------------------------------------------- registry (D-026, D-009)
+test('registry: unknown, revoked or unbound agents are refused before anything is written; a registry error fails closed', async () => {
+  const e = setup();
+  await assert.rejects(openTab(e, { agentTokenId: '7' }), (err: TabError) => err.code === 'agent_not_registered' && err.status === 403);
+  e.registry.agents.set(TOKEN, { tokenId: TOKEN, owner: fx.agent, agentWallet: null, status: 'Revoked' });
+  await assert.rejects(openTab(e), (err: TabError) => err.code === 'agent_revoked');
+  e.registry.agents.set(TOKEN, { tokenId: TOKEN, owner: fx.sponsor, agentWallet: fx.seller, status: 'Active' });
+  await assert.rejects(openTab(e), (err: TabError) => err.code === 'agent_not_bound');
+  e.registry.down = true;
+  await assert.rejects(openTab(e), (err: TabError) => err.code === 'registry_unavailable' && err.status === 503);
+  await assert.rejects(openTab(e, { agentTokenId: undefined }), (err: TabError) => err.code === 'bad_request');
+  assert.deepEqual(e.ledger.writes, []);
+  assert.deepEqual(e.asked, [], 'no identity check for an agent the registry does not vouch for');
+});
+
+test('registry: an agent with its own wallet account is backed by the registry owner, and the ledger gets token and owner', async () => {
+  const e = setup();
+  e.registry.agents.set(TOKEN, { tokenId: TOKEN, owner: fx.sponsor, agentWallet: fx.agent, status: 'Active' });
+  const r = await openTab(e);
+  assert.deepEqual([r.tab.owner, r.tab.agent, r.tab.agentToken], [fx.sponsor, fx.agent, '42']);
+  assert.deepEqual(e.asked, [fx.sponsor], 'the identity checked is the registry owner, not the agent account');
+  assert.deepEqual([e.ledger.opened[0].agentToken, e.ledger.opened[0].owner], [TOKEN, fx.sponsor]);
+  assert.equal(e.store.get(r.tab.tabId)!.binding, 'agent_wallet');
+});
+
+test('registry: a badge (CIS-2 token address) works as the agent reference; one for another registry is refused', async () => {
+  const e = setup();
+  const r = await openTab(e, { agentTokenId: undefined, agentBadge: 'JyP9UgNRAN9MhhXHfGpp3' }); // (12802,0) token 42
+  assert.equal(r.tab.agentToken, '42');
+  await assert.rejects(openTab(e, { agentTokenId: undefined, agentBadge: 'Mf22soLh1NuZYFgBK8iSs' }), (err: TabError) => err.code === 'bad_request' && /10082,0/.test(err.message));
+});
+
+test('registry: a revoked agent loses credit on its next voucher; so does one whose token changed owner', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  assert.equal((await verify(e, tab.tabId, await voucherFor(t, 1, PRICE))).isValid, true);
+  e.registry.agents.set(TOKEN, { tokenId: TOKEN, owner: fx.agent, agentWallet: null, status: 'Revoked' });
+  const r = await verify(e, tab.tabId, await voucherFor(t, 2, 2n * PRICE));
+  assert.equal(!r.isValid && r.invalidReason, 'agent_revoked');
+  e.registry.agents.set(TOKEN, { tokenId: TOKEN, owner: fx.sponsor, agentWallet: fx.agent, status: 'Active' });
+  const r2 = await verify(e, tab.tabId, await voucherFor(t, 2, 2n * PRICE));
+  assert.equal(!r2.isValid && r2.invalidReason, 'agent_not_bound');
+  e.registry.down = true;
+  const r3 = await verify(e, tab.tabId, await voucherFor(t, 2, 2n * PRICE));
+  assert.equal(!r3.isValid && r3.invalidReason, 'registry_unavailable');
+  assert.equal(e.svc.get(tab.tabId).cumulativeAmount, PRICE.toString());
+});
+
+test('ledger record: unpaid delinquent debt on the ledger stops new credit for that agent; a read error fails closed', async () => {
+  const e = setup();
+  e.ledger.agents.set(TOKEN, { tabsOpened: 1n, delinquencies: 1n, delinquentOutstanding: 9_832_950n, lastDelinquentTab: 'ab'.repeat(16) });
+  await assert.rejects(openTab(e), (err: TabError) => err.code === 'agent_delinquent' && err.details.delinquentOutstanding === '9832950');
+  e.ledger.agents.set(TOKEN, { tabsOpened: 1n, delinquencies: 1n, delinquentOutstanding: 0n, lastDelinquentTab: 'ab'.repeat(16) });
+  assert.equal((await openTab(e)).created, true, 'a delinquency that was paid late does not block');
+  e.ledger.failViewAgent = true;
+  await assert.rejects(openTab(e), (err: TabError) => err.code === 'chain_unavailable');
+});
+
+// ---------------------------------------------------------------- exposure (D-012)
+test('exposure: one owner identity gets at most maxOwnerExposure across its tabs; settling frees it', async () => {
+  const e = setup({ config: { maxOwnerExposure: atomic(150_000_000n) } });
+  const a = await openTab(e);
+  await assert.rejects(openTab(e), (err: TabError) => err.code === 'owner_exposure_exceeded' && err.details.exposure === '100000000');
+  await verify(e, a.tab.tabId, await voucherFor(a.voucherTemplate, 1, 90n * PRICE), 90n * PRICE);
+  await e.svc.settle(a.tab.tabId, payment('90000000'));
+  assert.equal((await openTab(e)).created, true);
+});
+
+// ---------------------------------------------------------------- push channel and contact (D-022)
+test('notify: each settlement request is POSTed to the tab webhook; delivery is logged but is not contact', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e, { notifyUrl: 'http://127.0.0.1:9/due' });
+  await verify(e, tab.tabId, await voucherFor(t, 1, 90n * PRICE), 90n * PRICE);
+  e.clock.advance(3600_000);
+  await e.svc.tick();
+  assert.equal(e.notifier.sent.length, 1);
+  assert.deepEqual(e.notifier.sent[0], { url: 'http://127.0.0.1:9/due', event: { type: 'tab_due', tabId: tab.tabId, attempt: 1, outstanding: '90000000', asset: 'CCD', dueAt: tab.dueAt, graceEndsAt: tab.dueAt + 600, settlementPath: `/tabs/${tab.tabId}/settlement` } });
+  e.notifier.ok = false;
+  e.clock.advance(5 * 60_000);
+  await e.svc.tick();
+  assert.deepEqual(e.svc.events(tab.tabId).filter((x) => /notif/.test(x.type)).map((x) => x.type), ['notified', 'notify_failed']);
+  e.clock.advance(5 * 60_000);
+  assert.deepEqual((await e.svc.tick()).map((a) => a.action), ['delinquent_unreachable'], 'a delivered webhook proves nothing about the agent');
+});
+
+test('notify: the webhook must be https, or http on loopback, without credentials', async () => {
+  const e = setup();
+  for (const bad of ['http://example.com/x', 'ftp://127.0.0.1/', 'https://u:p@example.com/', 'not a url']) {
+    await assert.rejects(openTab(e, { notifyUrl: bad }), (err: TabError) => err.code === 'bad_request', bad);
+  }
+  assert.equal((await openTab(e, { notifyUrl: 'https://agent.example/hooks/tab' })).created, true);
+});
+
+test('contact: a new signed voucher after the due date counts as contact (unresponsive); a replayed old one does not', async () => {
+  const replay = setup();
+  const a = await openTab(replay);
+  const v1 = await voucherFor(a.voucherTemplate, 1, 90n * PRICE);
+  await verify(replay, a.tab.tabId, v1, 90n * PRICE);
+  replay.clock.advance(3600_000 + 1000);
+  assert.equal((await verify(replay, a.tab.tabId, v1)).isValid, false);
+  replay.clock.advance(600_000);
+  assert.deepEqual((await replay.svc.tick()).map((x) => x.action), ['delinquent_unreachable'], 'the seller holds old vouchers; replaying one is not the agent');
+
+  const e = setup();
+  const b = await openTab(e);
+  await verify(e, b.tab.tabId, await voucherFor(b.voucherTemplate, 1, 90n * PRICE), 90n * PRICE);
+  e.clock.advance(3600_000 + 1000);
+  const late = await verify(e, b.tab.tabId, await voucherFor(b.voucherTemplate, 2, 91n * PRICE));
+  assert.equal(!late.isValid && late.invalidReason, 'tab_due', 'still no new credit');
+  assert.ok(e.svc.events(b.tab.tabId).some((x) => x.type === 'agent_seen'));
+  assert.equal(e.svc.get(b.tab.tabId).cumulativeAmount, (90n * PRICE).toString());
+  e.clock.advance(600_000);
+  assert.deepEqual((await e.svc.tick()).map((x) => x.action), ['delinquent_unresponsive']);
+});
+
+// ---------------------------------------------------------------- nonce check (D-030)
+test('nonce check: an unseen settlement whose nonce the agent has since used is held for review, not reopened', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  await verify(e, tab.tabId, await voucherFor(t, 1, 90n * PRICE), 90n * PRICE);
+  e.settler.mode = 'lost_after_submit';
+  await e.svc.settle(tab.tabId, payment('90000000'));
+  e.nonce.next = 6; // nonce 5 was used: a transaction with it finalized, maybe ours under another hash
+  e.clock.advance((2_000_000_000 - 1_800_000_000 + 61) * 1000);
+  await e.svc.tick();
+  const s = e.svc.get(tab.tabId);
+  assert.deepEqual([s.status, s.phase], ['held', 'held']);
+  const ev = e.svc.events(tab.tabId).at(-1)!;
+  assert.deepEqual([ev.type, (ev.data as any).reason, (ev.data as any).txNonce, (ev.data as any).agentNextNonce], ['held_for_review', 'nonce_used', 5, 6]);
+  const same = await e.svc.settle(tab.tabId, payment('90000000'));
+  assert.deepEqual([same.success, same.errorReason], [false, 'held_for_review'], 'a repeat of the held payment is answered, not resent');
+  await assert.rejects(e.svc.settle(tab.tabId, payment('89000000')), (err: TabError) => err.code === 'held_for_review');
+  assert.deepEqual(await e.svc.tick(), [], 'the scheduler leaves a held tab alone');
+  assert.equal(e.settler.submitted.length, 1, 'never asked to pay twice');
+});
+
+test('nonce check: an unknown transaction nonce also holds the tab (fail safe)', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  await verify(e, tab.tabId, await voucherFor(t, 1, 90n * PRICE), 90n * PRICE);
+  e.settler.mode = 'lost_after_submit';
+  e.settler.nonce = null;
+  await e.svc.settle(tab.tabId, payment('90000000'));
+  e.clock.advance((2_000_000_000 - 1_800_000_000 + 61) * 1000);
+  await e.svc.tick();
+  assert.equal(e.svc.get(tab.tabId).status, 'held');
+});
+
+test('write-ahead: when the node reports a different hash, the node hash replaces the precomputed one and the settlement completes', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  await verify(e, tab.tabId, await voucherFor(t, 1, 90n * PRICE), 90n * PRICE);
+  e.settler.mode = 'hash_mismatch';
+  const r = await e.svc.settle(tab.tabId, payment('90000000'));
+  assert.deepEqual([r.success, r.tab.status], [true, 'settled']);
+  const submitting = e.svc.events(tab.tabId).filter((x) => x.type === 'settlement_submitting').map((x) => (x.data as any).txHash);
+  assert.equal(submitting.length, 2);
+  assert.equal(r.tab.settlement?.txHash, submitting[1]);
+});
+
+// ---------------------------------------------------------------- rollover (D-028)
+async function dueTabWithSmallDebt(e: Env, amount = 10n * PRICE) {
+  const a = await openTab(e);
+  await verify(e, a.tab.tabId, await voucherFor(a.voucherTemplate, 1, amount), amount);
+  e.clock.advance(3600_000);
+  return a;
+}
+async function carryVoucher(e: Env, from: { tab: { tabId: string } }, tabId: string, amount: bigint, over: Partial<Voucher> = {}) {
+  return toWire(await signVoucher({ network: NET, ledger: '13057,0', tabId, agent: fx.agent, payTo: fx.seller, asset: 'CCD', seq: 1, cumulativeAmount: atomic(amount), expiry: 2_000_000_000, ...over }, signer));
+}
+
+test('rollover: a small debt at the due date moves to a new tab, acknowledged by an agent-signed voucher there', async () => {
+  const e = setup();
+  const a = await dueTabWithSmallDebt(e);
+  const newId = crypto.randomBytes(16).toString('hex');
+  const r = await openTab(e, { rolloverFrom: a.tab.tabId, tabId: newId, carryVoucher: await carryVoucher(e, a, newId, 10n * PRICE) });
+  assert.deepEqual([r.created, r.tab.tabId, r.tab.status, r.tab.seq, r.tab.cumulativeAmount, r.tab.carried], [true, newId, 'open', 1, '10000000', { fromTab: a.tab.tabId, amount: '10000000' }]);
+  const old = e.svc.get(a.tab.tabId);
+  assert.deepEqual([old.status, old.rolledInto], ['rolled_over', newId]);
+  await assert.rejects(e.svc.settle(a.tab.tabId, payment('10000000')), (err: TabError) => err.code === 'tab_not_open' && err.details.rolledInto === newId);
+  // The next call on the new tab builds on the carried total.
+  const next = await verify(e, newId, await voucherFor(r.voucherTemplate, 2, 11n * PRICE));
+  assert.equal(next.isValid, true);
+  assert.deepEqual(await e.svc.tick(), [], 'the old tab is out of the schedule');
+  const again = await openTab(e, { rolloverFrom: a.tab.tabId, tabId: newId, carryVoucher: await carryVoucher(e, a, newId, 10n * PRICE) });
+  assert.deepEqual([again.created, again.tab.tabId], [false, newId], 'a retried rollover returns the same tab');
+});
+
+test('rollover: refused before the due date, for a debt worth settling, or with a wrong or forged carry voucher', async () => {
+  const e = setup();
+  const early = await openTab(e);
+  await verify(e, early.tab.tabId, await voucherFor(early.voucherTemplate, 1, 10n * PRICE), 10n * PRICE);
+  const id = () => crypto.randomBytes(16).toString('hex');
+  let n = id();
+  await assert.rejects(openTab(e, { rolloverFrom: early.tab.tabId, tabId: n, carryVoucher: await carryVoucher(e, early, n, 10n * PRICE) }), (err: TabError) => err.code === 'rollover_not_allowed');
+
+  const big = setup();
+  const b = await dueTabWithSmallDebt(big, 90n * PRICE);
+  n = id();
+  await assert.rejects(openTab(big, { rolloverFrom: b.tab.tabId, tabId: n, carryVoucher: await carryVoucher(big, b, n, 90n * PRICE) }), (err: TabError) => err.code === 'rollover_not_allowed' && /worth settling/.test(err.message));
+
+  const s = setup();
+  const c = await dueTabWithSmallDebt(s);
+  n = id();
+  await assert.rejects(openTab(s, { rolloverFrom: c.tab.tabId, tabId: n, carryVoucher: await carryVoucher(s, c, n, 9n * PRICE) }), (err: TabError) => err.code === 'bad_carry_voucher');
+  await assert.rejects(openTab(s, { rolloverFrom: c.tab.tabId, tabId: n, carryVoucher: await carryVoucher(s, c, id(), 10n * PRICE) }), (err: TabError) => err.code === 'bad_carry_voucher');
+  const forged = await carryVoucher(s, c, n, 10n * PRICE);
+  (forged as any).signature = toWire(await signVoucher({ ...fromWireLike(forged), cumulativeAmount: atomic(1n) }, signer)).signature;
+  await assert.rejects(openTab(s, { rolloverFrom: c.tab.tabId, tabId: n, carryVoucher: forged }), (err: TabError) => err.code === 'invalid_signature');
+  await assert.rejects(openTab(s, { tabId: n }), (err: TabError) => err.code === 'bad_request', 'tabId only with rolloverFrom');
+  assert.equal(s.svc.get(c.tab.tabId).status, 'open', 'the old tab is untouched by refused rollovers');
+});
+
+test('rollover: if the new tab never reaches the ledger, the old tab gets its debt back', async () => {
+  const e = setup();
+  const a = await dueTabWithSmallDebt(e);
+  const newId = crypto.randomBytes(16).toString('hex');
+  e.ledger.failOpen = 'reject';
+  await assert.rejects(openTab(e, { rolloverFrom: a.tab.tabId, tabId: newId, carryVoucher: await carryVoucher(e, a, newId, 10n * PRICE) }), (err: TabError) => err.code === 'ledger_refused');
+  assert.deepEqual([e.svc.get(newId).status, e.svc.get(a.tab.tabId).status], ['failed', 'open']);
+  assert.ok(e.svc.events(a.tab.tabId).some((x) => x.type === 'rollover_undone'));
+});
+
+function fromWireLike(w: any): Voucher {
+  return { ...w.voucher, cumulativeAmount: atomic(w.voucher.cumulativeAmount) };
+}
+
+// ---------------------------------------------------------------- late payment after delinquency
+test('late payment: a delinquent tab can still be paid in full; the ledger records it and the agent gets credit again', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  await verify(e, tab.tabId, await voucherFor(t, 1, 30n * PRICE), 30n * PRICE);
+  e.clock.advance(3600_000 + 600_000);
+  assert.deepEqual((await e.svc.tick()).map((a) => a.action), ['delinquent_unreachable']);
+  await assert.rejects(openTab(e), (err: TabError) => err.code === 'agent_delinquent', 'blocked while the debt is unpaid');
+
+  const info = await e.svc.settlementInfo(tab.tabId);
+  assert.equal(info.required && info.paymentRequirements.amount, '30000000', 'the full debt, even below the minimum');
+  e.ledger.failRecordSettlement = true;
+  const r = await e.svc.settle(tab.tabId, payment('30000000'));
+  assert.deepEqual([r.success, r.tab.status], [true, 'recording'], 'money moved; the ledger write is still owed');
+  e.ledger.failRecordSettlement = false;
+  assert.deepEqual((await e.svc.tick()).map((a) => a.action), ['recorded_late_settlement']);
+  const s = e.svc.get(tab.tabId);
+  assert.deepEqual([s.status, s.settled, s.ledgerWrites.map((w) => w.entrypoint)], ['settled', '30000000', ['recordVoucher', 'markDelinquent', 'recordSettlement']]);
+  const onChain = e.ledger.tabs.get(tab.tabId)!;
+  assert.deepEqual([onChain.settledAmount, onChain.delinquent?.kind], [30_000_000n, 'unreachable'], 'the delinquency stays on record');
+  assert.equal(e.ledger.agents.get(TOKEN)!.delinquentOutstanding, 0n);
+  assert.equal((await openTab(e)).created, true, 'paid up: credit again');
+  assert.deepEqual(await e.svc.tick(), [], 'recording is idempotent and finished');
 });

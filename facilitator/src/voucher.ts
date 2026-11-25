@@ -204,18 +204,20 @@ export async function verifyVoucher(
     if (v.cumulativeAmount > terms.limit) return no('tab_exhausted', `limit is ${terms.limit}; settle ${owed} to continue`);
   }
 
-  let signedByAgent = false;
-  try {
-    if (agentKeys.accountAddress.address !== v.agent) {
-      return no('wrong_signer', 'account keys supplied are not the agent account');
-    }
-    signedByAgent = await verifyMessageSignature(voucherMessage(v), sv.signature, agentKeys);
-  } catch {
-    signedByAgent = false;
-  }
-  if (!signedByAgent) return no('invalid_signature', "signature does not match the agent account's keys on chain");
+  if (agentKeys.accountAddress.address !== v.agent) return no('wrong_signer', 'account keys supplied are not the agent account');
+  if (!(await signedByAgent(sv, agentKeys))) return no('invalid_signature', "signature does not match the agent account's keys on chain");
 
   return { ok: true, applied: !duplicate, cumulativeAmount: v.cumulativeAmount };
+}
+
+/** True only if the agent account's keys signed exactly this voucher. Never throws (fails closed). */
+export async function signedByAgent(sv: SignedVoucher, agentKeys: AccountKeys): Promise<boolean> {
+  try {
+    if (agentKeys.accountAddress.address !== sv.voucher.agent) return false;
+    return await verifyMessageSignature(voucherMessage(sv.voucher), sv.signature, agentKeys);
+  } catch {
+    return false;
+  }
 }
 
 /** The new progress after an accepted voucher. Pure; the caller persists it. */

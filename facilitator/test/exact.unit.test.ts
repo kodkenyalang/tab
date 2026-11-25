@@ -35,3 +35,10 @@ test('writeAheadSubmit: a different hash from the node is stored, not thrown awa
   assert.deepEqual(stored, [`${fx.chainHash}@${exp}`, `${other}@${exp}`]);
   assert.equal(warnings.length, 1);
 });
+
+test('writeAheadSubmit: hands the hook the transaction nonce as well (D-030)', async () => {
+  const seen: unknown[] = [];
+  const w = writeAheadSubmit(async () => fx.chainHash, () => (h, e, n) => seen.push([h, e, n]));
+  await w(fx.signedTransaction);
+  assert.deepEqual(seen, [[fx.chainHash, fx.signedTransaction.header.expiry, fx.signedTransaction.header.nonce]]);
+});

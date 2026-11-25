@@ -1,23 +1,38 @@
 // Start the facilitator. Config comes from the environment and is validated before anything else
 // happens (AGENT.md §8): a missing or malformed value stops the process with a message.
 //
-//   TAB_LEDGER            tab-ledger instance, "<index>,<subindex>"           (required)
+//   TAB_LEDGER            tab-ledger 0.2.0 instance, "<index>,<subindex>"     (required)
 //   TAB_OPERATOR_KEY      JSON file {address, signKey}: the ledger's owner     (required)
 //   TAB_SPONSOR_KEY       JSON file {address, signKey}: pays settlement fees   (required, must differ from operator)
 //   TAB_DB                SQLite file                                         (default ./tab.db)
 //   TAB_PORT              default 4020; TAB_HOST default 127.0.0.1
+//   TAB_SELLER_KEYS       JSON file [{name, payTo, keySha256}]: seller API keys (D-029). Required
+//                         to bind any host other than loopback. `node src/main.ts --hash-key <key>`
+//                         prints the keySha256 for a key.
+//   TAB_REGISTRY          CIS-8004 instance, "<index>,<subindex>"             (default: testnet 12802,0)
+//   TAB_MAX_OWNER_EXPOSURE most credit per owner identity, µCCD              (default 3000000000)
 //   TAB_ALLOWED_IDPS      comma-separated identity provider ids              (default 0,3,5: testnet)
 //   TAB_TICK_MS           scheduler interval                                  (default 5000)
 //   TAB_CHAOS             testnet fault injection: exit_after_submit          (unset in normal runs)
 import fs from 'node:fs';
+import { atomic } from './amount.ts';
 import { GrpcChainReader, testnetClient } from './chain.ts';
 import { ExactSettler } from './exact.ts';
 import { GrpcLedger, parseLedgerAddress } from './ledger.ts';
 import { TESTNET } from './networks.ts';
-import { createServer } from './server.ts';
+import { HttpNotifier } from './notify.ts';
+import { CachedRegistry, GrpcRegistry } from './registry.ts';
+import { createServer, parseSellerKeys, sha256hex, type SellerKey } from './server.ts';
 import { DEFAULT_SERVICE_CONFIG, TabService } from './service.ts';
 import { TabStore } from './store.ts';
 import { VOUCHER_TAG } from './voucher.ts';
+
+if (process.argv[2] === '--hash-key') {
+  const k = process.argv[3] ?? '';
+  if (k.length < 16) { console.error('a seller key must be at least 16 characters'); process.exit(2); }
+  console.log(sha256hex(k));
+  process.exit(0);
+}
 
 function fail(msg: string): never {
   console.error(`config error: ${msg}`);
@@ -40,6 +55,18 @@ if (operator.address === sponsor.address) fail('operator and sponsor must be dif
 const port = Number(process.env.TAB_PORT ?? 4020);
 if (!Number.isInteger(port) || port < 1 || port > 65535) fail('TAB_PORT must be a port number');
 const host = process.env.TAB_HOST ?? '127.0.0.1';
+let sellers: SellerKey[] | null = null;
+if (process.env.TAB_SELLER_KEYS) {
+  try { sellers = parseSellerKeys(JSON.parse(fs.readFileSync(process.env.TAB_SELLER_KEYS, 'utf8'))); } catch (e) { fail(`TAB_SELLER_KEYS: ${(e as Error).message}`); }
+}
+const loopback = host === '127.0.0.1' || host === '::1' || host === 'localhost';
+// Poka-yoke (D-029): an open facilitator on a public address is an open fee sink.
+if (!loopback && !sellers) fail(`TAB_HOST=${host} is not loopback; set TAB_SELLER_KEYS so only known sellers can use it`);
+const registryArg = process.env.TAB_REGISTRY ?? `${TESTNET.cis8004.index},${TESTNET.cis8004.subindex}`;
+let registryAddr;
+try { registryAddr = parseLedgerAddress(registryArg); } catch (e) { fail(`TAB_REGISTRY: ${(e as Error).message}`); }
+let maxOwnerExposure;
+try { maxOwnerExposure = atomic(process.env.TAB_MAX_OWNER_EXPOSURE ?? DEFAULT_SERVICE_CONFIG.maxOwnerExposure.toString()); } catch { fail('TAB_MAX_OWNER_EXPOSURE must be a decimal amount in µCCD'); }
 const idps = (process.env.TAB_ALLOWED_IDPS ?? '0,3,5').split(',').map((s) => Number(s.trim()));
 if (idps.some((n) => !Number.isInteger(n) || n < 0)) fail('TAB_ALLOWED_IDPS must be comma-separated integers');
 const tickMs = Number(process.env.TAB_TICK_MS ?? 5000);
@@ -49,24 +76,27 @@ if (chaos !== undefined && chaos !== 'exit_after_submit') fail('TAB_CHAOS may on
 
 const node = testnetClient(30_000);
 const ledger = new GrpcLedger(node, ledgerArg, operator);
-// Startup check: the operator must own this ledger, or every openTab would be refused.
-const probe = await ledger.dryRun('openTab', Buffer.alloc(0)).catch((e) => `unreachable: ${(e as Error).message}`);
-if (probe === 'Unauthorized') fail(`${operator.address} does not own ledger ${ledgerArg}`);
-if (probe !== 'ParseParams') fail(`ledger ${ledgerArg} probe returned ${probe}; is it a tab-ledger instance on testnet?`);
+// Startup check: a tab-ledger 0.2.0 instance on this network, owned by the operator, for this registry.
+const info = await ledger.viewLedger().catch((e) => fail(`ledger ${ledgerArg}: viewLedger failed (${(e as Error).message}); is it a tab-ledger 0.2.0 instance on testnet?`));
+if (info.owner !== operator.address) fail(`${operator.address} does not own ledger ${ledgerArg} (owner ${info.owner})`);
+if (info.network !== TESTNET.caip2) fail(`ledger ${ledgerArg} is for ${info.network}, not ${TESTNET.caip2}`);
+if (info.registry !== registryArg) fail(`ledger ${ledgerArg} names registry ${info.registry}, TAB_REGISTRY is ${registryArg}`);
 
 const store = new TabStore(process.env.TAB_DB ?? './tab.db');
 const svc = new TabService({
   store, ledger,
   chain: new GrpcChainReader(node, idps),
+  registry: new CachedRegistry(new GrpcRegistry(node, registryAddr), 60_000),
+  notifier: new HttpNotifier(),
   settler: new ExactSettler({ sponsor, chaos: chaos as 'exit_after_submit' | undefined }),
   now: Date.now,
-  config: { ...DEFAULT_SERVICE_CONFIG, network: TESTNET.caip2 },
+  config: { ...DEFAULT_SERVICE_CONFIG, maxOwnerExposure, network: TESTNET.caip2 },
 });
 
 const supported = {
   kinds: [{
     x402Version: 2, scheme: 'batch-settlement', network: TESTNET.caip2,
-    extra: { ledger: ledgerArg, voucherFormat: VOUCHER_TAG, settlementScheme: 'exact', feePayer: sponsor.address, assets: ['CCD'] },
+    extra: { ledger: ledgerArg, registry: registryArg, voucherFormat: VOUCHER_TAG, settlementScheme: 'exact', feePayer: sponsor.address, assets: ['CCD'] },
   }],
   extensions: [],
   signers: { [TESTNET.caip2]: [sponsor.address] },
@@ -84,6 +114,6 @@ async function tick() {
 await tick(); // recover anything a previous run left in flight before serving requests
 setInterval(tick, tickMs).unref();
 
-createServer(svc, supported, log).listen(port, host, () => {
-  log(`tab facilitator on http://${host}:${port} ledger ${ledgerArg} operator ${operator.address} sponsor ${sponsor.address}${chaos ? ` CHAOS=${chaos}` : ''}`);
+createServer(svc, supported, { log, sellers }).listen(port, host, () => {
+  log(`tab facilitator on http://${host}:${port} ledger ${ledgerArg} registry ${registryArg} operator ${operator.address} sponsor ${sponsor.address} sellers ${sellers ? sellers.map((s) => s.name).join(',') : 'open (loopback only)'}${chaos ? ` CHAOS=${chaos}` : ''}`);
 });

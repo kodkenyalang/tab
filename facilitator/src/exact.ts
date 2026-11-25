@@ -25,13 +25,16 @@ export type ExactRequirements = {
 export type ExactVerify = { isValid: boolean; invalidReason?: string; invalidMessage?: string; payer?: string };
 export type ExactSettle = { success: boolean; transaction: string; errorReason?: string; payer?: string };
 
+/** Write-ahead hook: hash, expiry (unix seconds) and account nonce of the transaction about to be sent. */
+export type BeforeSubmit = (txHash: string, txExpiry: number, txNonce: number | null) => void;
+
 /** What the service needs from the settlement rail. */
 export interface Settler {
   readonly sponsor: string;
   requirements(amount: bigint, payTo: string, asset: string): ExactRequirements;
   verify(payload: any, req: ExactRequirements): Promise<ExactVerify>;
-  /** `beforeSubmit` runs synchronously with the hash and the transaction's expiry, before anything is sent. */
-  settle(payload: any, req: ExactRequirements, beforeSubmit: (txHash: string, txExpiry: number) => void): Promise<ExactSettle>;
+  /** `beforeSubmit` runs synchronously with the hash, the transaction's expiry and its nonce, before anything is sent. */
+  settle(payload: any, req: ExactRequirements, beforeSubmit: BeforeSubmit): Promise<ExactSettle>;
 }
 
 /**
@@ -56,17 +59,19 @@ export function sponsoredTxHash(signedTxJSON: any): string {
  */
 export function writeAheadSubmit(
   submit: (signedTxJSON: any) => Promise<string>,
-  hook: () => ((txHash: string, txExpiry: number) => void) | null,
+  hook: () => BeforeSubmit | null,
   opts: { chaos?: 'exit_after_submit'; warn?: (msg: string) => void } = {},
 ): (signedTxJSON: any) => Promise<string> {
   return async (signedTxJSON: any) => {
     const hash = sponsoredTxHash(signedTxJSON);
     const expiry = Number(signedTxJSON?.header?.expiry);
-    hook()?.(hash, expiry);
+    const n = Number(signedTxJSON?.header?.nonce);
+    const nonce = Number.isSafeInteger(n) && n > 0 ? n : null;
+    hook()?.(hash, expiry, nonce);
     const sent = String(await submit(signedTxJSON));
     if (sent !== hash) {
       (opts.warn ?? console.error)(`submitted hash ${sent} differs from precomputed ${hash}; recording the submitted hash`);
-      hook()?.(sent, expiry);
+      hook()?.(sent, expiry, nonce);
     }
     if (opts.chaos === 'exit_after_submit') {
       console.error(`CHAOS exit_after_submit: tx ${sent} sent, exiting before finality`);
@@ -90,7 +95,7 @@ export type ExactSettlerOptions = {
 export class ExactSettler implements Settler {
   readonly sponsor: string;
   private readonly scheme: ExactConcordiumScheme;
-  private hook: ((txHash: string, txExpiry: number) => void) | null = null;
+  private hook: BeforeSubmit | null = null;
   private readonly maxTimeoutSeconds: number;
 
   constructor(opts: ExactSettlerOptions) {
@@ -115,7 +120,7 @@ export class ExactSettler implements Settler {
     return this.scheme.verify(payload, req as any) as Promise<ExactVerify>;
   }
 
-  async settle(payload: any, req: ExactRequirements, beforeSubmit: (txHash: string, txExpiry: number) => void): Promise<ExactSettle> {
+  async settle(payload: any, req: ExactRequirements, beforeSubmit: BeforeSubmit): Promise<ExactSettle> {
     // One settlement at a time per settler, so the hook always belongs to this call.
     const prev = this.queue;
     let release!: () => void;

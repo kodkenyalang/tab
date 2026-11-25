@@ -74,6 +74,18 @@ export class GrpcChainReader {
     return quoteFee(await fetchFeeRates(this.client));
   }
 
+  /**
+   * The account's next nonce as the node sees it, counting transactions not yet finalized. A nonce
+   * below it has been used (D-030), so using the node's view, not the finalized one, can only hold
+   * a tab for review more often, never reopen a paid one.
+   */
+  async nextNonce(address: string): Promise<number> {
+    const r: any = await this.client.getNextAccountNonce(AccountAddress.fromBase58(address));
+    const n = Number(r?.nonce?.value ?? r?.nonce);
+    if (!Number.isSafeInteger(n) || n < 1) throw new Error('unexpected nonce shape');
+    return n;
+  }
+
   /** 'absent' means the node does not know the hash (never sent, or not yet seen). */
   async transactionStatus(txHash: string): Promise<'pending' | 'finalized' | 'failed' | 'absent'> {
     let st: any;

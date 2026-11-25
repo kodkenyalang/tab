@@ -24,13 +24,19 @@ Operating guide for any AI agent (or human) working in this repo. Read `BRIEF.md
 ## Commands
 | Task | Command |
 |---|---|
-| Run the facilitator service (testnet) | `cd facilitator && TAB_LEDGER=13057,0 TAB_OPERATOR_KEY=../spikes/.secrets/deployer.account.json TAB_SPONSOR_KEY=../spikes/.secrets/sponsor.account.json npm start` (listens on 127.0.0.1:4020; env vars in `src/main.ts`) |
-| Trace the running service end to end on testnet (open, 300 vouchers, kill -9, crash after submit, settle, delinquency) | `cd spikes && node d024_service_testnet.mjs` (about 2½ min) |
+| Run the facilitator service (testnet) | `cd facilitator && TAB_LEDGER=<0.2.0 ledger> TAB_OPERATOR_KEY=../spikes/.secrets/deployer.account.json TAB_SPONSOR_KEY=../spikes/.secrets/sponsor.account.json TAB_SELLER_KEYS=./sellers.json npm start` (listens on 127.0.0.1:4020; env vars in `src/main.ts`; `docs/runbook.md`) |
+| Hash a seller API key for `TAB_SELLER_KEYS` | `cd facilitator && node src/main.ts --hash-key <key>` |
+| Registry probe, read-only | `cd spikes && node d026_testnet.mjs --token <id> --probe` |
+| Deploy ledger 0.2.0 and trace the service on testnet (registry, seller key, settle, delinquency by token, late payment) | `cd spikes && node d026_testnet.mjs --token <id>` (about 4 min; prints a RESULT line) |
+| Trace the 0.1.0 service (evidence for 22 Nov) | `cd spikes && node d024_service_testnet.mjs` at commit `3fe68b3` |
+| D-013 probe (on or after 1 Dec) | `cd spikes && node d013_lapsed_probe.mjs --send` |
+| Agent client tests | `cd packages/client && npm test` |
 | Run all facilitator tests (unit + live testnet) | `cd facilitator && npm test` |
 | Unit tests only (offline) | `cd facilitator && npm run test:unit` |
 | Make a funded testnet account | see `spikes/README.md` |
 | Trace one tab end to end on testnet (sends one transfer) | `cd spikes && node d005_d015_d016_trace.mjs` (`--dry` to skip the transfer) |
 | Build the contract | `contracts/tab-ledger/ledger.sh build` → `concordium-out/module.wasm.v1` |
+| Verifiable build of the contract (Docker) | `contracts/tab-ledger/ledger.sh verifiable` → module + source `.tar`, then `verify-build`. Needs `rustup toolchain install 1.85.1 --target wasm32v1-none` |
 | Contract tests (local test chain, real-key fixture vouchers) | `contracts/tab-ledger/ledger.sh test` (about 2 min the first time) |
 | Deploy the contract and trace a tab, settlement and delinquency on testnet | `cd spikes && node d020_ledger_testnet.mjs` (`--ledger 13057,0` to reuse an instance) |
 | Re-sign the fixture vouchers (after a voucher format change) | `cd spikes && node sign_fixture_voucher.mjs` |
@@ -46,6 +52,8 @@ install -m 755 cargo-concordium-x86_64-unknown-linux-gnu ~/.cargo/bin/cargo-conc
 rustup target add wasm32v1-none
 ```
 `contracts/.cargo/config.toml` caps cargo at 2 jobs. Arguments after `--` in `cargo concordium test` go to `cargo build`, not to the test binary (`--nocapture` there fails the build).
+
+Verifiable builds (25 Nov): `cargo concordium build --verifiable` runs `cargo +<host rustc version>` inside `concordium/verifiable-sc-wasm32v1:1`, which ships Rust 1.85.1 without the `wasm32v1-none` target, so the container downloads the target at build time. `ledger.sh verifiable` sets `RUSTUP_TOOLCHAIN=1.85.1`. Do not pin 1.85.1 in a `rust-toolchain.toml`: the test chain crates need Rust ≥ 1.88. Behind a TLS-intercepting proxy the container needs the proxy's CA (a `docker run` wrapper passed as `CARGO_CONCORDIUM_CONTAINER_RUNTIME`); it changes nothing in the recorded build.
 
 ## Verified facts (13–14 Nov 2026 — re-check before relying on them)
 - `@concordium/web-sdk` 12.0.2, `@x402/concordium` 2.31.0, protocol 10.
@@ -109,10 +117,12 @@ Each principle below is a working rule for Tab, not a slogan. ("Huawei IPD" appe
   - amounts are integer atomic units in a branded type — no floats, no bare numbers;
   - the contract rejects `cumulativeAmount > limit` and non-increasing `seq`, regardless of what the facilitator does (built 17 Nov);
   - the contract refuses delinquency before due date + grace, or with nothing outstanding, and a settlement record above what the agent signed for;
-  - config is validated at startup; missing values crash early.
+  - config is validated at startup; missing values crash early. The facilitator checks `viewLedger` (owner, network, registry) before serving, and will not bind a non-loopback address without seller keys;
+  - every byte layout we encode by hand is pinned to the contract's own serialization in a fixture both test suites read (`facilitator/test/fixtures.ledger-encoding.json`), and every precomputed hash to a value the chain reported (kaizen 21–22 Nov);
+  - the owner whose identity backs a tab is read from the registry, never taken from the request.
 
 ### 9. Theory of Constraints
-- Name the current bottleneck in the daily note and work only on it. Cleared: owner identity check (D-001, 13 Nov); voucher format, minimum settlement and offline-agent rules (D-005, D-015, D-016, 14 Nov); the `tab-ledger` contract with on-chain voucher check and delinquency (D-020, contract half of D-022, 17 Nov). Current constraint: **the facilitator as a running service** — HTTP endpoints, durable tab and dunning state, and a ledger client that calls the contract (D-022). Decide D-024 (when vouchers go on chain) first, because it shapes the ledger client.
+- Name the current bottleneck in the daily note and work only on it. Cleared: owner identity check (D-001, 13 Nov); voucher format, minimum settlement and offline-agent rules (D-005, D-015, D-016, 14 Nov); the `tab-ledger` contract with on-chain voucher check and delinquency (D-020, contract half of D-022, 17 Nov). Cleared 22 Nov: the facilitator as a running service (D-022, D-024). Built 25 Nov, offline: the registry check and ledger 0.2.0 (D-026). Current constraint: **testnet evidence for 0.2.0** (D-032): deploy the verifiable module, run `spikes/d026_testnet.mjs`. The demo (30 Nov–5 Dec) depends on it.
 - Don't optimise UI or docs while the constraint is unresolved.
 
 ### 10. UNIX Philosophy

@@ -16,6 +16,13 @@
 //! as delinquent. The contract checks the clock and the amounts itself, so a facilitator cannot
 //! mark an agent early or for a debt the agent never signed. A delinquent tab takes no new vouchers.
 //!
+//! Agent identity (D-026): every tab names the agent's token id in the CIS-8004 Agent Registry
+//! this ledger was created for, and the owner account whose identity backs the tab. The facilitator
+//! checks both against the registry before `openTab`; the contract stores them, puts them in its
+//! events and keeps a per-agent record (`viewAgent`), so any seller can look up an agent's
+//! delinquencies by its registry token id. Anyone can check the binding: `agentOf(token)` on the
+//! registry must name the same owner.
+//!
 //! Settlements are recorded by the owner. A contract cannot see account transfers, so the record
 //! is the owner's attestation plus the transfer hash; it is bounded by the voucher total recorded
 //! here, so the owner cannot claim more was paid than the agent signed for.
@@ -31,8 +38,12 @@ pub type TabId = [u8; 16];
 /// One tab: one agent, one seller, one asset, one limit.
 #[derive(Serialize, SchemaType, Clone, Debug, PartialEq, Eq)]
 pub struct Tab {
+    /// Token id of the agent in the CIS-8004 registry named in the ledger's state.
+    pub agent_token: u64,
     /// The account whose keys sign vouchers.
     pub agent: AccountAddress,
+    /// The registry owner of the agent: the account whose identity credential backs the tab.
+    pub owner: AccountAddress,
     /// The only account this debt can be settled to.
     pub pay_to: AccountAddress,
     /// Asset symbol, 1 to 16 letters or digits, e.g. "CCD".
@@ -71,6 +82,19 @@ pub struct Delinquency {
     pub outstanding: u64,
 }
 
+/// What this ledger knows about one registry agent, across all its tabs. Keyed by token id.
+#[derive(Serialize, SchemaType, Clone, Debug, PartialEq, Eq, Default)]
+pub struct AgentRecord {
+    /// Tabs opened for this agent on this ledger.
+    pub tabs_opened: u64,
+    /// Tabs marked delinquent.
+    pub delinquencies: u64,
+    /// Debt still unpaid on delinquent tabs: outstanding at delinquency, less settlements recorded after it.
+    pub delinquent_outstanding: u64,
+    /// The most recent delinquent tab, if any.
+    pub last_delinquent_tab: Option<TabId>,
+}
+
 #[derive(Serial, DeserialWithState)]
 #[concordium(state_parameter = "S")]
 pub struct State<S = StateApi> {
@@ -78,7 +102,18 @@ pub struct State<S = StateApi> {
     owner: AccountAddress,
     /// CAIP-2 id of the chain this instance is on, e.g. "ccd:4221332d34e1694168c2a0c0b3fd0f27".
     network: String,
+    /// The CIS-8004 Agent Registry instance that token ids refer to.
+    registry: ContractAddress,
     tabs: StateMap<TabId, Tab, S>,
+    agents: StateMap<u64, AgentRecord, S>,
+}
+
+/// Returned by `viewLedger`: the instance's fixed settings.
+#[derive(Serialize, SchemaType, Debug, PartialEq, Eq)]
+pub struct LedgerInfo {
+    pub owner: AccountAddress,
+    pub network: String,
+    pub registry: ContractAddress,
 }
 
 #[derive(Serialize, SchemaType, Debug, PartialEq, Eq, Reject)]
@@ -128,22 +163,27 @@ impl From<LogError> for Error {
 
 #[derive(Serialize, SchemaType, Debug, PartialEq, Eq)]
 pub enum Event {
-    TabOpened { tab_id: TabId, agent: AccountAddress, pay_to: AccountAddress, limit: u64 },
+    TabOpened { tab_id: TabId, agent_token: u64, agent: AccountAddress, owner: AccountAddress, pay_to: AccountAddress, limit: u64 },
     VoucherRecorded { tab_id: TabId, seq: u64, cumulative_amount: u64 },
     SettlementRecorded { tab_id: TabId, amount: u64, settled_amount: u64, tx_hash: [u8; 32] },
-    AgentDelinquent { tab_id: TabId, agent: AccountAddress, kind: DelinquencyKind, outstanding: u64 },
+    AgentDelinquent { tab_id: TabId, agent_token: u64, agent: AccountAddress, owner: AccountAddress, kind: DelinquencyKind, outstanding: u64 },
 }
 
-/// Init parameter: the CAIP-2 network id.
+/// Init parameter: the CAIP-2 network id and the CIS-8004 registry that token ids refer to.
 #[derive(Serialize, SchemaType)]
 pub struct InitParams {
     pub network: String,
+    pub registry: ContractAddress,
 }
 
 #[derive(Serialize, SchemaType)]
 pub struct OpenTabParams {
     pub tab_id: TabId,
+    /// The agent's token id in the ledger's registry. Checked by the facilitator, not here.
+    pub agent_token: u64,
     pub agent: AccountAddress,
+    /// The registry owner of the agent token.
+    pub owner: AccountAddress,
     pub pay_to: AccountAddress,
     pub asset: String,
     pub limit: u64,
@@ -292,7 +332,13 @@ fn voucher_text(
 fn init(ctx: &InitContext, state_builder: &mut StateBuilder) -> Result<State, Error> {
     let params: InitParams = ctx.parameter_cursor().get()?;
     ensure!(network_ok(&params.network), Error::MalformedText);
-    Ok(State { owner: ctx.init_origin(), network: params.network, tabs: state_builder.new_map() })
+    Ok(State {
+        owner: ctx.init_origin(),
+        network: params.network,
+        registry: params.registry,
+        tabs: state_builder.new_map(),
+        agents: state_builder.new_map(),
+    })
 }
 
 /// Open a tab. Owner only. A second tab with the same id is refused, so a tab id names one tab
@@ -312,7 +358,9 @@ fn open_tab(ctx: &ReceiveContext, host: &mut Host<State>, logger: &mut Logger) -
     ensure!(p.due_at > now_seconds(ctx) && p.grace_seconds > 0, Error::BadTerms);
     ensure!(host.state().tabs.get(&p.tab_id).is_none(), Error::TabExists);
     let tab = Tab {
+        agent_token: p.agent_token,
         agent: p.agent,
+        owner: p.owner,
         pay_to: p.pay_to,
         asset: p.asset,
         limit: p.limit,
@@ -324,7 +372,15 @@ fn open_tab(ctx: &ReceiveContext, host: &mut Host<State>, logger: &mut Logger) -
         delinquent: None,
     };
     let _ = host.state_mut().tabs.insert(p.tab_id, tab);
-    logger.log(&Event::TabOpened { tab_id: p.tab_id, agent: p.agent, pay_to: p.pay_to, limit: p.limit })?;
+    host.state_mut().agents.entry(p.agent_token).or_insert_with(AgentRecord::default).modify(|r| r.tabs_opened += 1);
+    logger.log(&Event::TabOpened {
+        tab_id: p.tab_id,
+        agent_token: p.agent_token,
+        agent: p.agent,
+        owner: p.owner,
+        pay_to: p.pay_to,
+        limit: p.limit,
+    })?;
     Ok(())
 }
 
@@ -400,7 +456,14 @@ fn record_settlement(ctx: &ReceiveContext, host: &mut Host<State>, logger: &mut 
     let settled = tab.settled_amount.checked_add(p.amount).ok_or(Error::SettlementTooLarge)?;
     ensure!(p.amount > 0 && settled <= tab.cumulative_amount, Error::SettlementTooLarge);
     tab.settled_amount = settled;
+    let late = tab.delinquent.is_some().then_some(tab.agent_token);
     drop(tab);
+    // A payment after delinquency reduces the agent's unpaid delinquent debt; the record of the delinquency stays.
+    if let Some(token) = late {
+        if let Some(mut r) = host.state_mut().agents.get_mut(&token) {
+            r.delinquent_outstanding = r.delinquent_outstanding.saturating_sub(p.amount);
+        }
+    }
     logger.log(&Event::SettlementRecorded { tab_id: p.tab_id, amount: p.amount, settled_amount: settled, tx_hash: p.tx_hash })?;
     Ok(())
 }
@@ -425,9 +488,14 @@ fn mark_delinquent(ctx: &ReceiveContext, host: &mut Host<State>, logger: &mut Lo
     let outstanding = tab.cumulative_amount - tab.settled_amount;
     ensure!(outstanding > 0, Error::NothingOutstanding);
     tab.delinquent = Some(Delinquency { kind: p.kind, at: now, outstanding });
-    let agent = tab.agent;
+    let (agent_token, agent, owner) = (tab.agent_token, tab.agent, tab.owner);
     drop(tab);
-    logger.log(&Event::AgentDelinquent { tab_id: p.tab_id, agent, kind: p.kind, outstanding })?;
+    host.state_mut().agents.entry(agent_token).or_insert_with(AgentRecord::default).modify(|r| {
+        r.delinquencies += 1;
+        r.delinquent_outstanding = r.delinquent_outstanding.saturating_add(outstanding);
+        r.last_delinquent_tab = Some(p.tab_id);
+    });
+    logger.log(&Event::AgentDelinquent { tab_id: p.tab_id, agent_token, agent, owner, kind: p.kind, outstanding })?;
     Ok(())
 }
 
@@ -436,4 +504,18 @@ fn mark_delinquent(ctx: &ReceiveContext, host: &mut Host<State>, logger: &mut Lo
 fn view_tab(ctx: &ReceiveContext, host: &Host<State>) -> Result<Option<Tab>, Error> {
     let tab_id: TabId = ctx.parameter_cursor().get()?;
     Ok(host.state().tabs.get(&tab_id).map(|t| t.clone()))
+}
+
+/// Read what this ledger knows about one registry agent. Returns `None` if no tab was ever opened for it.
+#[receive(contract = "tab_ledger", name = "viewAgent", parameter = "u64", return_value = "Option<AgentRecord>", error = "Error")]
+fn view_agent(ctx: &ReceiveContext, host: &Host<State>) -> Result<Option<AgentRecord>, Error> {
+    let token: u64 = ctx.parameter_cursor().get()?;
+    Ok(host.state().agents.get(&token).map(|r| r.clone()))
+}
+
+/// Read the instance's owner, network and registry. The facilitator checks these at startup.
+#[receive(contract = "tab_ledger", name = "viewLedger", return_value = "LedgerInfo", error = "Error")]
+fn view_ledger(_ctx: &ReceiveContext, host: &Host<State>) -> Result<LedgerInfo, Error> {
+    let s = host.state();
+    Ok(LedgerInfo { owner: s.owner, network: s.network.clone(), registry: s.registry })
 }

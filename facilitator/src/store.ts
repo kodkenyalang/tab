@@ -21,7 +21,20 @@ export type TabStatus =
   | 'settled'
   | 'delinquent'
   /** openTab never reached the chain. Terminal. */
-  | 'failed';
+  | 'failed'
+  /**
+   * A late settlement of a delinquent tab finalized; the facilitator still has to record it on the
+   * ledger (recordSettlement), which clears the agent's unpaid delinquent debt there.
+   */
+  | 'recording'
+  /** The debt moved to a new tab, acknowledged by an agent-signed voucher on that tab (D-028). Terminal. */
+  | 'rolled_over'
+  /**
+   * The settlement transaction was not found by its hash, but the agent's nonce has moved past the
+   * transaction's nonce, so something was sent. Held for a person to look at; the tab is neither
+   * reopened nor marked settled (D-030).
+   */
+  | 'held';
 
 export type SettlementRecord = {
   /** Amount the agent's transfer pays, atomic units, decimal string. */
@@ -31,9 +44,13 @@ export type SettlementRecord = {
   /** Set just before the transaction is sent (write-ahead), so a crash cannot lose it. */
   txHash: string | null;
   submittedAt: number | null;
+  /** The transaction's account nonce (sender sequence number), for the D-030 check. */
+  txNonce?: number | null;
   /** Unix seconds after which the signed transaction can no longer be included. */
   txExpiry: number | null;
   state: 'prepared' | 'submitted' | 'finalized' | 'failed';
+  /** A payment after delinquency: the dunning record is history, and the ledger gets recordSettlement. */
+  late?: boolean;
   error?: string;
 };
 
@@ -42,7 +59,12 @@ export type TabRecord = {
   status: TabStatus;
   network: string;
   ledger: string;
+  /** CIS-8004 token id of the agent, decimal string (D-026). */
+  agentToken: string;
+  /** How the agent account is tied to the token: it is the token's agentWallet, or its owner (D-017). */
+  binding: 'agent_wallet' | 'owner';
   agent: string;
+  /** The registry owner of the agent token, read from the registry at open; its identity backs the tab. */
   owner: string;
   payTo: string;
   asset: string;
@@ -59,6 +81,12 @@ export type TabRecord = {
   settled: string;
   settlement: SettlementRecord | null;
   dunning: DunningState;
+  /** Where settlement requests are POSTed (D-022), or null. Given by the caller at open; not authenticated. */
+  notifyUrl: string | null;
+  /** Debt carried in from an earlier tab (D-028): the first voucher on this tab already includes it. */
+  carried: { fromTab: string; amount: string } | null;
+  /** Set on a rolled-over tab: the tab its debt moved to. */
+  rolledInto: string | null;
   /** On-chain writes made at delinquency, in order. */
   ledgerWrites: { entrypoint: string; txHash: string }[];
   createdAt: number;

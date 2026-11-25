@@ -5,7 +5,33 @@ All notable changes to Tab are recorded here. Format follows [Keep a Changelog](
 Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Security**. Include the testnet transaction hash for any on-chain change.
 
 ## [Unreleased]
-### Added
+
+### 25–26 Nov 2026 (not yet run on testnet: D-032)
+#### Added
+- **Agent Registry check (D-026, D-009).** `facilitator/src/registry.ts`: reads the agent's CIS-8004 record (`agentOf`) straight from the registry contract over gRPC, decoded with the schema embedded in the registry's module; no hosted MCP or indexer. `POST /tabs` takes `agentTokenId` or `agentBadge` (Base58Check token address). The agent must be Active and the signing account must be its owner or `agentWallet`. The owner whose identity is checked is the registry owner. New refusals: `agent_not_registered`, `agent_revoked`, `agent_not_bound`, `owner_mismatch`, `registry_unavailable`. Each voucher re-checks the registry (60 s cache), so a revoked agent loses credit.
+- **`tab-ledger` 0.2.0.** Init takes the registry address. `openTab` takes the agent token id and the owner; both are stored per tab and logged in `TabOpened` and `AgentDelinquent`. A per-agent record (`viewAgent`: tabs opened, delinquencies, unpaid delinquent debt, last delinquent tab), reduced by a late `recordSettlement`. `viewLedger` returns owner, network and registry. 18 contract tests (5 new), one of them a byte-for-byte pin of every parameter and view shared with the TypeScript tests (`facilitator/test/fixtures.ledger-encoding.json`).
+- Verifiable build (D-027): `ledger.sh verifiable`, release in `contracts/releases/tab-ledger-0.2.0` (module `0fc9eecd…d79a31c`, "Source and module match"). Not deployed yet.
+- Unpaid delinquency on the ledger refuses new tabs for that agent token (`agent_delinquent`).
+- **Late payment.** A delinquent tab can be paid in full; after finality the tab is `recording` until `recordSettlement` is on the ledger, which clears the agent's unpaid record. Idempotent and retried by the scheduler.
+- **Exposure cap per owner identity (D-012):** `maxOwnerExposure` (default 3,000 CCD, `TAB_MAX_OWNER_EXPOSURE`), refusal `owner_exposure_exceeded`.
+- **Push channel (D-022):** `notifyUrl` at open; each settlement request is POSTed as a `tab_due` event (`facilitator/src/notify.ts`). A new signed voucher after the due date now counts as contact (`agent_seen`).
+- **Seller authentication and rate limits (D-029):** `TAB_SELLER_KEYS` (hashed keys bound to a `payTo`), `/verify` and `/tabs/:id/record` need the tab's own seller key; `POST /tabs` only for configured sellers and rate-limited per agent and per client (429, `Retry-After`). `node src/main.ts --hash-key <key>`.
+- **Nonce check (D-030):** a settlement whose hash the node never saw is reopened only if the agent's nonce shows it was never sent; otherwise the tab is `held` for review (`docs/runbook.md`).
+- **Rollover (D-028):** `rolloverFrom` + agent-chosen `tabId` + carry voucher moves a small due debt into a new tab; old tab `rolled_over`; undone if the new tab never opens.
+- **`packages/client`** (BRIEF deliverable 3): `TabClient` (open, sign vouchers, sync, settle, rollover) and `tabFetch`, which pays an x402 402 offering `batch-settlement` with a voucher (`PAYMENT-SIGNATURE`). 5 tests against a real facilitator on fakes; every voucher is checked by the facilitator's own verifier.
+- `spikes/d026_testnet.mjs` (registry probe, ledger 0.2.0 deploy and trace, read-only first, timeouts on every wait, RESULT line) and `spikes/d013_lapsed_probe.mjs` (D-013, for 1 Dec).
+- Docs: `docs/a3-eligibility.md` (the A3 AGENT.md required), A3 settlement policy Part 4, `docs/limitations.md` (write-up text, including the disclosure flow for D-006), `docs/runbook.md`, `docs/upstream-issues.md` (D-018 drafts, not filed).
+- Tests: facilitator 126 unit (was 94), contract 18 (was 13), client 5.
+
+#### Changed
+- **Breaking:** the facilitator needs a tab-ledger 0.2.0 instance (checked at startup with `viewLedger`: owner, network, registry) and a registry token in every `POST /tabs`. The 0.1.0 ledger `13057,0` and databases from before 25 Nov do not work with it; `spikes/d020_*` and `d024_*` are kept as evidence for commit `3fe68b3`.
+- The settlement write-ahead hook also records the transfer's nonce.
+- `GET /tabs/:id` adds `agentToken`, `owner`, `carried`, `rolledInto`; new statuses `rolled_over`, `held`, `recording`.
+
+#### Fixed
+- When the node reported a different transaction hash than the precomputed one, the second write-ahead call threw "settlement still pending" in the dunning state, so the node's hash was never stored (the D-030 fallback could not work). The stale pending hash is now cleared first.
+
+### Added (13–22 Nov)
 - `contracts/tab-ledger`: Rust contract (`concordium-std` 11). `openTab` (owner only, one tab per id, due date and grace period), `recordVoucher` (anyone may deliver; the agent's signature is checked on chain against the agent account's keys, and the limit, order and expiry are enforced), `recordSettlement` (owner only, capped at the voucher total recorded on chain), `markDelinquent` (owner only, refused before due date + grace or with nothing outstanding; freezes the tab), `viewTab` (D-020, D-022).
 - 13 contract tests on a local test chain, using vouchers signed with the real testnet agent key. `contracts/tab-ledger/ledger.sh build|test` runs them in a memory fence.
 - Testnet deployment: module `ee1907a4342ff226dad4432a528f98a317fbca3307f91714709d31c0e1ab84ad`, ledger `13057,0`. Vouchers recorded (tx `325c2120…33597e`, `44f1baff…e9a8e8`), settlement recorded (tx `80943cc5…3334b6`), delinquency recorded (tx `305899c5…c5a98a`); 17 fault dry runs refused as expected.
@@ -21,7 +47,7 @@ Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Security**. Include 
 - `docs/a3-voucher-format.md`, `docs/a3-settlement-policy.md`, `docs/genchi-2026-11-14-d005-d015-d016.md`, `docs/kaizen.md`.
 - `README.md`: problem, design, six Mermaid diagrams (context, components, trust boundaries, sequence, tab lifecycle, eligibility), status of what is built versus planned, roadmap and risks.
 
-### Changed
+### Changed (13–22 Nov)
 - **Voucher format `x402-tab-voucher/2`** (breaking): adds a `ledger:<index>,<subindex>` line, so a voucher verifies on one ledger instance only. New refusal `wrong_ledger`. `/1` vouchers are refused. Fixture vouchers re-signed.
 - ENGINEERING_DEBT: closed D-020; D-022 narrowed to the facilitator side; opened D-024 (when vouchers go on chain), D-025, D-026, D-027.
 - AGENT: contract toolchain install from the release binary, build commands, a rule against unfenced builds, verified facts of 17 Nov, current constraint moved to the facilitator service.

@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
-import { createServer } from '../src/server.ts';
+import { RateLimiter, createServer, parseSellerKeys, sha256hex } from '../src/server.ts';
 import { TabError, type TabService } from '../src/service.ts';
 
 const TAB = '00112233445566778899aabbccddeeff';
@@ -10,6 +10,7 @@ const calls: unknown[] = [];
 const svc = {
   open: async (b: any) => { calls.push(['open', b]); if (b.agent === 'x') throw new TabError(403, 'owner_not_eligible', 'no', { reasons: ['credential_expired'] }); return { created: true, tab: { tabId: TAB }, voucherTemplate: {} }; },
   get: (id: string) => ({ tabId: id, big: 10n }),
+  payToOf: (id: string) => (id === TAB ? 'seller-a' : 'seller-b'),
   events: () => [],
   settlementInfo: async () => ({ required: false, reason: 'nothing_due' }),
   recordLatest: async () => ({ txHash: null, seq: 0 }),
@@ -52,4 +53,53 @@ test('errors carry a code, a message and details', async () => {
   assert.equal((await call('POST', '/settle', {})).status, 400);
 });
 
-test.after(() => server.close());
+// ---------------------------------------------------------------- D-029
+const KEY_A = 'key-of-seller-a-0123456789';
+const locked = createServer(svc, {}, { sellers: parseSellerKeys([{ name: 'a', payTo: 'seller-a', keySha256: sha256hex(KEY_A) }]), opensPerAgentPerHour: 2, opensPerClientPerHour: 100 });
+await new Promise<void>((r) => locked.listen(0, '127.0.0.1', r));
+const lbase = `http://127.0.0.1:${(locked.address() as AddressInfo).port}`;
+const lcall = async (method: string, path: string, body?: unknown, key?: string) => {
+  const r = await fetch(lbase + path, { method, headers: key ? { authorization: `Bearer ${key}` } : {}, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { status: r.status, body: await r.json(), retryAfter: r.headers.get('retry-after') };
+};
+const OTHER = 'ffeeddccbbaa99887766554433221100';
+const v = (tabId: string) => ({ paymentPayload: { payload: {} }, paymentRequirements: { amount: '1', extra: { tabId } } });
+
+test('with seller keys: /verify and /record need the key of the tab\'s own seller', async () => {
+  assert.deepEqual([(await lcall('POST', '/verify', v(TAB))).status, (await lcall('POST', '/verify', v(TAB))).body.error], [401, 'unauthorized']);
+  assert.equal((await lcall('POST', '/verify', v(TAB), 'wrong-key-0123456789')).status, 401);
+  assert.equal((await lcall('POST', '/verify', v(TAB), KEY_A)).status, 200);
+  const other = await lcall('POST', '/verify', v(OTHER), KEY_A);
+  assert.deepEqual([other.status, other.body.error], [403, 'wrong_seller']);
+  assert.equal((await lcall('POST', `/tabs/${TAB}/record`)).status, 401);
+  assert.equal((await lcall('POST', `/tabs/${TAB}/record`, undefined, KEY_A)).status, 200);
+  assert.equal((await lcall('POST', `/tabs/${OTHER}/record`, undefined, KEY_A)).status, 403);
+  assert.equal((await lcall('POST', '/settle', { tabId: TAB, paymentPayload: {} })).status, 200, 'settle needs no key: the agent signed the payment');
+});
+
+test('with seller keys: tabs open only for known sellers, and opens are rate-limited per agent', async () => {
+  const u = await lcall('POST', '/tabs', { agent: 'ag1', payTo: 'nobody' });
+  assert.deepEqual([u.status, u.body.error], [403, 'unknown_seller']);
+  assert.equal((await lcall('POST', '/tabs', { agent: 'ag2', payTo: 'seller-a' })).status, 201);
+  assert.equal((await lcall('POST', '/tabs', { agent: 'ag2', payTo: 'seller-a' })).status, 201);
+  const r = await lcall('POST', '/tabs', { agent: 'ag2', payTo: 'seller-a' });
+  assert.deepEqual([r.status, r.body.error, Number(r.retryAfter) > 0], [429, 'rate_limited', true]);
+  assert.equal((await lcall('POST', '/tabs', { agent: 'ag3', payTo: 'seller-a' })).status, 201, 'other agents are not affected');
+});
+
+test('rate limiter: a rolling hour per key', () => {
+  let t = 0;
+  const rl = new RateLimiter(2, () => t);
+  assert.deepEqual([rl.take('a'), rl.take('a'), rl.take('a') > 0, rl.take('b')], [0, 0, true, 0]);
+  t = 3600_000;
+  assert.equal(rl.take('a'), 0);
+});
+
+test('seller key file: malformed entries are refused at startup', () => {
+  assert.throws(() => parseSellerKeys([]), /non-empty/);
+  assert.throws(() => parseSellerKeys([{ name: 'a', payTo: 'x', keySha256: 'nothex' }]), /keySha256/);
+  const k = sha256hex('k'.repeat(20));
+  assert.throws(() => parseSellerKeys([{ name: 'a', payTo: 'x', keySha256: k }, { name: 'b', payTo: 'y', keySha256: k }]), /duplicate/);
+});
+
+test.after(() => { server.close(); locked.close(); });

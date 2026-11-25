@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { AccountAddress } from '@concordium/web-sdk';
 import {
-  decodeViewTab, encodeMarkDelinquent, encodeOpenTab, encodeRecordSettlement, encodeRecordVoucher, encodeSignatures,
+  decodeViewAgent, decodeViewLedger, decodeViewTab, encodeInit, encodeMarkDelinquent, encodeOpenTab, encodeRecordSettlement, encodeRecordVoucher, encodeSignatures,
   parseLedgerAddress, u64, LEDGER_ERRORS,
 } from '../src/ledger.ts';
 import { atomic } from '../src/amount.ts';
@@ -12,17 +12,25 @@ const fx = JSON.parse(fs.readFileSync(new URL('./fixtures.testnet.json', import.
 const TAB = '00112233445566778899aabbccddeeff';
 const raw = (a: string) => Buffer.from(AccountAddress.fromBase58(a).decodedAddress);
 
-test('openTab parameter: tab id, two accounts, length-prefixed asset, three u64 little-endian', () => {
-  const b = encodeOpenTab({ tabId: TAB, agent: fx.agent, payTo: fx.seller, asset: 'CCD', limit: 5000n, dueAt: 1_800_000_000, graceSeconds: 259200 });
-  assert.equal(b.length, 16 + 32 + 32 + 4 + 3 + 24);
+test('openTab parameter (0.2.0): tab id, token id, three accounts, length-prefixed asset, three u64 little-endian', () => {
+  const b = encodeOpenTab({ tabId: TAB, agentToken: 42n, agent: fx.agent, owner: fx.sponsor, payTo: fx.seller, asset: 'CCD', limit: 5000n, dueAt: 1_800_000_000, graceSeconds: 259200 });
+  assert.equal(b.length, 16 + 8 + 32 * 3 + 4 + 3 + 24);
   assert.equal(b.subarray(0, 16).toString('hex'), TAB);
-  assert.deepEqual(b.subarray(16, 48), raw(fx.agent));
-  assert.deepEqual(b.subarray(48, 80), raw(fx.seller));
-  assert.equal(b.readUInt32LE(80), 3);
-  assert.equal(b.subarray(84, 87).toString(), 'CCD');
-  assert.equal(b.readBigUInt64LE(87), 5000n);
-  assert.equal(b.readBigUInt64LE(95), 1_800_000_000n);
-  assert.equal(b.readBigUInt64LE(103), 259200n);
+  assert.equal(b.readBigUInt64LE(16), 42n);
+  assert.deepEqual(b.subarray(24, 56), raw(fx.agent));
+  assert.deepEqual(b.subarray(56, 88), raw(fx.sponsor));
+  assert.deepEqual(b.subarray(88, 120), raw(fx.seller));
+  assert.equal(b.readUInt32LE(120), 3);
+  assert.equal(b.subarray(124, 127).toString(), 'CCD');
+  assert.equal(b.readBigUInt64LE(127), 5000n);
+  assert.equal(b.readBigUInt64LE(135), 1_800_000_000n);
+  assert.equal(b.readBigUInt64LE(143), 259200n);
+});
+
+test('init parameter: length-prefixed network, then the registry address as two u64', () => {
+  const net = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
+  const b = encodeInit(net, { index: 12802n, subindex: 0n });
+  assert.equal(b.toString('hex'), Buffer.from([36, 0, 0, 0]).toString('hex') + Buffer.from(net).toString('hex') + u64(12802n).toString('hex') + u64(0n).toString('hex'));
 });
 
 test('signatures: credentials and keys sorted, ed25519 scheme tag 0', () => {
@@ -56,12 +64,12 @@ test('encoders refuse values the contract could not hold', () => {
 
 function viewBytes(delinquent: Buffer | null): Buffer {
   const nums = [5000n, 3n, 2500n, 1_800_000_000n, 60n, 1000n].map((n) => u64(n));
-  return Buffer.concat([Buffer.from([1]), raw(fx.agent), raw(fx.seller), Buffer.from([3, 0, 0, 0]), Buffer.from('CCD'), ...nums, delinquent ?? Buffer.from([0])]);
+  return Buffer.concat([Buffer.from([1]), u64(42n), raw(fx.agent), raw(fx.sponsor), raw(fx.seller), Buffer.from([3, 0, 0, 0]), Buffer.from('CCD'), ...nums, delinquent ?? Buffer.from([0])]);
 }
 
 test('viewTab decodes a tab, with and without a delinquency record', () => {
   const t = decodeViewTab(viewBytes(null))!;
-  assert.equal(t.agent, fx.agent);
+  assert.deepEqual([t.agentToken, t.agent, t.owner], [42n, fx.agent, fx.sponsor]);
   assert.equal(t.payTo, fx.seller);
   assert.deepEqual([t.asset, t.limit, t.seq, t.cumulativeAmount, t.dueAt, t.graceSeconds, t.settledAmount, t.delinquent], ['CCD', 5000n, 3n, 2500n, 1_800_000_000n, 60n, 1000n, null]);
   const d = decodeViewTab(viewBytes(Buffer.concat([Buffer.from([1, 1]), u64(1_800_000_100n), u64(1500n)])))!;
@@ -74,6 +82,22 @@ test('viewTab refuses trailing or malformed bytes', () => {
   assert.throws(() => decodeViewTab(Buffer.from([2])), /option tag/);
 });
 
+test('viewAgent decodes Option<AgentRecord>, with and without a last delinquent tab', () => {
+  assert.equal(decodeViewAgent(Buffer.from([0])), null);
+  const none = decodeViewAgent(Buffer.concat([Buffer.from([1]), u64(2n), u64(0n), u64(0n), Buffer.from([0])]))!;
+  assert.deepEqual(none, { tabsOpened: 2n, delinquencies: 0n, delinquentOutstanding: 0n, lastDelinquentTab: null });
+  const some = decodeViewAgent(Buffer.concat([Buffer.from([1]), u64(3n), u64(1n), u64(1500n), Buffer.from([1]), Buffer.from(TAB, 'hex')]))!;
+  assert.deepEqual(some, { tabsOpened: 3n, delinquencies: 1n, delinquentOutstanding: 1500n, lastDelinquentTab: TAB });
+  assert.throws(() => decodeViewAgent(Buffer.concat([Buffer.from([1]), u64(3n), u64(1n), u64(1n), Buffer.from([0, 0])])));
+});
+
+test('viewLedger decodes owner, network and registry', () => {
+  const net = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
+  const b = Buffer.concat([raw(fx.sponsor), Buffer.from([36, 0, 0, 0]), Buffer.from(net), u64(12802n), u64(0n)]);
+  assert.deepEqual(decodeViewLedger(b), { owner: fx.sponsor, network: net, registry: '12802,0' });
+  assert.throws(() => decodeViewLedger(Buffer.concat([b, Buffer.from([0])])), /trailing/);
+});
+
 test('ledger address parses only canonical "<index>,<subindex>"', () => {
   assert.equal(parseLedgerAddress('13057,0').index, 13057n);
   for (const bad of ['13057', '013057,0', '1, 0', '-1,0', '']) assert.throws(() => parseLedgerAddress(bad));
@@ -83,4 +107,17 @@ test('error names match the contract enum order', () => {
   assert.equal(LEDGER_ERRORS.length, 18);
   assert.equal(LEDGER_ERRORS[1], 'Unauthorized');
   assert.equal(LEDGER_ERRORS[15], 'GraceNotOver');
+});
+
+// The same bytes the contract test checks (contracts/tab-ledger/tests/ledger.rs, cross-language pin).
+const enc = JSON.parse(fs.readFileSync(new URL('./fixtures.ledger-encoding.json', import.meta.url), 'utf8'));
+test('encoders and decoders match the bytes the contract itself produces (fixture shared with the Rust test)', () => {
+  const { agent, owner, payTo } = enc.accounts;
+  const net = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
+  assert.equal(encodeInit(net, { index: 12802n, subindex: 0n }).toString('hex'), enc.init);
+  assert.equal(encodeOpenTab({ tabId: TAB, agentToken: 42n, agent, owner, payTo, asset: 'CCD', limit: 5000n, dueAt: 1_800_000_000, graceSeconds: 259200 }).toString('hex'), enc.openTab);
+  const t = decodeViewTab(Buffer.from(enc.viewTab, 'hex'))!;
+  assert.deepEqual([t.agentToken, t.agent, t.owner, t.payTo, t.limit, t.seq, t.cumulativeAmount, t.settledAmount, t.delinquent], [42n, agent, owner, payTo, 5000n, 3n, 2500n, 1000n, { kind: 'unresponsive', at: 1_800_000_100n, outstanding: 1500n }]);
+  assert.deepEqual(decodeViewAgent(Buffer.from(enc.viewAgent, 'hex')), { tabsOpened: 3n, delinquencies: 1n, delinquentOutstanding: 1500n, lastDelinquentTab: TAB });
+  assert.deepEqual(decodeViewLedger(Buffer.from(enc.viewLedger, 'hex')), { owner, network: net, registry: '12802,0' });
 });
