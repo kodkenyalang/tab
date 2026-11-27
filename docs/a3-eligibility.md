@@ -42,7 +42,7 @@ On the live registry, 499 of 500 agents sign with their owner's key (D-017). Che
 
 ## What is not proven
 - **The binding is attested, not enforced by the contract.** `tab-ledger` stores the token and owner the facilitator gives it; it does not call the registry itself (D-031). Anyone can check a tab against `agentOf(token)` on the registry.
-- **The decoder has not met the live registry yet.** The field names (`owner_account`, `agent_wallet`, `status`) and the `Option` wrapper come from another team's working decoder of testnet `12802,0`. `agentFromSchemaJson` refuses any other shape. `spikes/d026_testnet.mjs --probe` confirms it read-only (D-032).
+- **The decoder has met the live registry's schema, not a live invoke.** 27 Nov: the return type of `agentOf` was read from the schema embedded in the testnet CIS-8004 module (through CCDScan) and our decoder is pinned to it and to live records (`docs/genchi-2026-11-27.md` §1). A raw `agentOf` call over gRPC is still to run: `spikes/d026_testnet.mjs --probe` (D-032).
 - **Exposure is per facilitator.** Another facilitator, or another ledger, does not see these tabs (D-012). The on-chain agent record covers delinquency across sellers on one ledger, not live exposure.
 
 ## Countermeasures built (25 Nov)

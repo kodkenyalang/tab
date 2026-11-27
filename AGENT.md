@@ -31,6 +31,9 @@ Operating guide for any AI agent (or human) working in this repo. Read `BRIEF.md
 | Trace the 0.1.0 service (evidence for 22 Nov) | `cd spikes && node d024_service_testnet.mjs` at commit `3fe68b3` |
 | D-013 probe (on or after 1 Dec) | `cd spikes && node d013_lapsed_probe.mjs --send` |
 | Agent client tests | `cd packages/client && npm test` |
+| Demo end to end, offline (agent → seller → facilitator) | `cd demo && npm test` |
+| Demo on testnet | `demo/README.md` |
+| Register the demo agent in CIS-8004 testnet | `cd spikes && node register_agent.mjs` (read-only), `--send` to register |
 | Run all facilitator tests (unit + live testnet) | `cd facilitator && npm test` |
 | Unit tests only (offline) | `cd facilitator && npm run test:unit` |
 | Make a funded testnet account | see `spikes/README.md` |
@@ -70,6 +73,15 @@ Verifiable builds (25 Nov): `cargo concordium build --verifiable` runs `cargo +<
 - `check_account_signature` in a contract accepts the `signMessage` framing, so the contract and `voucher.ts` verify the same voucher bytes.
 - Fees (€0.00002 per energy): `recordVoucher` 1,521 energy = €0.0304; `openTab` €0.0242; `recordSettlement` €0.0226; `markDelinquent` €0.0222; module deploy €1.14. A refused call costs ~420 energy, a signature check ~790.
 - Contracts read time as block time. To test anything time-gated on testnet, wait on the finalized block's `blockSlotTime`, not the local clock.
+
+## Verified facts (27 Nov 2026, read over HTTPS: `docs/genchi-2026-11-27.md`)
+- CIS-8004 testnet `12802,0`, module `0e574737…a7d3eb`, contract name `CIS-8004`. `agentOf(TokenIdU64)` returns `Option<{ owner_account, agent_wallet: Option<AccountAddress>, status: Active | Revoked, … }>`; an unknown token is `None`. Token ids are a u8 length 8 plus u64 little-endian.
+- Testnet registry: 1,546 agents, 287 revoked; 85% name the owner as wallet, 2.6% a separate account. One owner holds 247 agents.
+- CCDScan GraphQL is at `https://api-ccdscan.testnet.concordium.com/api/graphql` and decodes contract events with the module's embedded event schema (ours had none until 0.2.0).
+- `@concordium/web-sdk` 12.0.3 and 12.1.0 still return the wrong hash for V1 transactions; `@x402/concordium` 2.32.0 is byte-identical to 2.31.0.
+- Testnet identity providers: 0 Concordium testnet IP, 3 Digital Trust Solutions TestNet, 5 Dataspike.
+- Identity disclosure is started by an investigating Authority under court orders, needs 2 of 3 Privacy Guardians, and is reserved for exceptional cases of malpractice.
+- Cloud sessions behind the agent proxy get HTTPS on 443 only: no gRPC, so no `ConcordiumGRPCNodeClient`. Use CCDScan, wallet-proxy and the registry service to read, and run anything that sends from a machine with gRPC.
 
 ## Principles and how each applies here
 

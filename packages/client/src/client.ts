@@ -128,16 +128,27 @@ export class TabClient {
     if (!this.s) throw new Error('open a tab first');
     if (price < 0n) throw new Error('price must not be negative');
     const { minExpiry, ...base } = this.s.template;
-    const v = { ...base, seq: this.s.seq + 1, cumulativeAmount: (this.s.total + price).toString(), expiry: expiry ?? minExpiry };
+    // Take seq and total before any await, so concurrent calls each get their own place.
+    this.s.seq += 1;
+    this.s.total += price;
+    const v = { ...base, seq: this.s.seq, cumulativeAmount: this.s.total.toString(), expiry: expiry ?? minExpiry };
     const w = await signWireVoucher(v, this.o.agent);
-    // Count it as spent once signed: a seller may present it whether or not this call succeeds.
-    this.s.seq = v.seq; this.s.total += price; this.s.latest = w;
+    if (!this.s.latest || this.s.latest.voucher.seq < v.seq) this.s.latest = w;
     return w;
   }
 
-  /** The x402 PaymentPayload carrying a voucher, for a PAYMENT-SIGNATURE header. */
-  paymentPayload(w: WireVoucher, accepted?: unknown) {
-    return { x402Version: 2, scheme: 'batch-settlement', network: w.voucher.network, payload: w, ...(accepted ? { accepted } : {}) };
+  /**
+   * The x402 v2 PaymentPayload carrying a voucher, for a PAYMENT-SIGNATURE header:
+   * `{ x402Version: 2, accepted, payload }`, with the scheme in `accepted` (genchi 27 Nov: v2 has
+   * no top-level scheme or network). `accepted` is the seller's offer; without one, a minimal one
+   * is built from the voucher.
+   */
+  paymentPayload(w: WireVoucher, accepted?: any, price?: bigint) {
+    const offer = accepted ?? {
+      scheme: 'batch-settlement', network: w.voucher.network, asset: w.voucher.asset, payTo: w.voucher.payTo,
+      ...(price !== undefined ? { amount: price.toString() } : {}), extra: { tabId: w.voucher.tabId },
+    };
+    return { x402Version: 2, accepted: offer, payload: w };
   }
 
   /**
@@ -168,7 +179,7 @@ export class TabClient {
     const req = info.paymentRequirements;
     const exact = this.o.exact ?? new ExactConcordiumScheme({ accountAddress: AccountAddress.fromBase58(this.o.agent.address), signer: signerOf(this.o.agent) } as any);
     const paymentPayload = { ...(await exact.createPaymentPayload(2, req)), accepted: req };
-    const r = await this.call('POST', '/settle', { tabId: id, paymentPayload });
+    const r = await this.call('POST', `/tabs/${id}/settle`, { paymentPayload });
     return { transaction: r.transaction ?? null, state: r.state };
   }
 

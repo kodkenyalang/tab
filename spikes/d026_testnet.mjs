@@ -8,7 +8,8 @@
 //   node d026_testnet.mjs --token <id> [--ledger i,s]  full trace, about 4 minutes:
 //     1. deploy contracts/releases/tab-ledger-0.2.0 if the module is not on chain; init a ledger for
 //        registry 12802,0 (or reuse --ledger); check viewLedger
-//     2. run the facilitator with a seller key; refusals: unknown token, no seller key, unknown seller
+//     2. run the facilitator with a seller key; refusals: unknown token, no seller key, unknown seller;
+//        each paid call is /verify (check) then /settle (store, commitment id), as in x402
 //     3. tab A: open through packages/client, 20 vouchers, settle with one sponsored transfer;
 //        the ledger's tab names the token and the registry owner
 //     4. tab B: 60 s period, 60 s grace, a webhook; the agent never pays; delinquency on chain keyed
@@ -160,10 +161,14 @@ async function call(method, path, body, key) {
   const r = await fetch(BASE + path, { method, headers, body: body === undefined ? undefined : j(body), signal: AbortSignal.timeout(150_000) });
   return { status: r.status, body: await r.json() };
 }
-const verifyAs = (key, tabId, price, w) => call('POST', '/verify', {
-  paymentPayload: { x402Version: 2, scheme: 'batch-settlement', network: TESTNET.caip2, payload: w },
-  paymentRequirements: { scheme: 'batch-settlement', network: TESTNET.caip2, amount: price.toString(), asset: 'CCD', payTo: seller.address, extra: { tabId } },
-}, key);
+// One paid call the x402 way (genchi 27 Nov): /verify checks before serving, /settle stores after.
+async function verifyAs(key, tabId, price, w) {
+  const offer = { scheme: 'batch-settlement', network: TESTNET.caip2, amount: price.toString(), asset: 'CCD', payTo: seller.address, extra: { tabId } };
+  const body = { paymentPayload: { x402Version: 2, accepted: offer, payload: w }, paymentRequirements: offer };
+  const v = await call('POST', '/verify', body, key);
+  if (v.status !== 200) return v;
+  return call('POST', '/settle', body, key);
+}
 
 // A webhook the facilitator can reach (loopback http is allowed).
 const hooks = [];

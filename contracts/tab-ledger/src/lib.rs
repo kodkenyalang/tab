@@ -327,8 +327,10 @@ fn voucher_text(
     t
 }
 
-/// The account that created the instance becomes the owner (the facilitator).
-#[init(contract = "tab_ledger", parameter = "InitParams", error = "Error")]
+/// The account that created the instance becomes the owner (the facilitator). `event = "Event"` puts
+/// the event schema in the module, so explorers decode `TabOpened` and `AgentDelinquent` (genchi
+/// 27 Nov: on 0.1.0 CCDScan showed every event as undecodable bytes).
+#[init(contract = "tab_ledger", parameter = "InitParams", error = "Error", event = "Event")]
 fn init(ctx: &InitContext, state_builder: &mut StateBuilder) -> Result<State, Error> {
     let params: InitParams = ctx.parameter_cursor().get()?;
     ensure!(network_ok(&params.network), Error::MalformedText);

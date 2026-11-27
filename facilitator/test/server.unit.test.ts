@@ -14,7 +14,7 @@ const svc = {
   events: () => [],
   settlementInfo: async () => ({ required: false, reason: 'nothing_due' }),
   recordLatest: async () => ({ txHash: null, seq: 0 }),
-  verify: async (r: any) => { calls.push(['verify', r]); return r.price === '1' ? { isValid: true, payer: 'a', applied: true } : { isValid: false, invalidReason: 'tab_exhausted', invalidMessage: 'settle' }; },
+  verify: async (r: any, o: any = {}) => { calls.push(['verify', r, o.store ?? true]); return r.price === '1' ? { isValid: true, payer: 'a', applied: true, commitment: `13057,0/${r.tabId}/1`, tab: { network: 'ccd:x' } } : { isValid: false, invalidReason: 'tab_exhausted', invalidMessage: 'settle' }; },
   settle: async (id: string, p: any) => { calls.push(['settle', id, p]); return { success: true, transaction: 'h', state: 'finalized' }; },
 } as unknown as TabService;
 
@@ -39,9 +39,29 @@ test('routes map to the service with the right status codes', async () => {
 test('POST /verify takes the x402 facilitator shape and answers 402 on refusal', async () => {
   const ok = await call('POST', '/verify', { paymentPayload: { payload: { v: 1 } }, paymentRequirements: { amount: '1', extra: { tabId: TAB } } });
   assert.equal(ok.status, 200);
-  assert.deepEqual(calls.at(-1), ['verify', { tabId: TAB, price: '1', voucher: { v: 1 } }]);
+  assert.deepEqual(calls.at(-1), ['verify', { tabId: TAB, price: '1', voucher: { v: 1 } }, false], '/verify stores nothing');
   const no = await call('POST', '/verify', { paymentPayload: { payload: {} }, paymentRequirements: { amount: '2', extra: { tabId: TAB } } });
   assert.deepEqual([no.status, no.body.invalidReason], [402, 'tab_exhausted']);
+});
+
+test('POST /settle with a batch-settlement payload stores the voucher and returns the commitment id (x402 SettlementResponse)', async () => {
+  const pp = { x402Version: 2, accepted: { scheme: 'batch-settlement', amount: '1' }, payload: { voucher: { tabId: TAB } } };
+  const r = await call('POST', '/settle', { paymentPayload: pp, paymentRequirements: { amount: '1', extra: { tabId: TAB } } });
+  assert.deepEqual([r.status, r.body.success, r.body.transaction, r.body.network], [200, true, `13057,0/${TAB}/1`, 'ccd:x']);
+  assert.equal(calls.at(-1)![2], true, '/settle stores');
+  const no = await call('POST', '/settle', { paymentPayload: { ...pp, accepted: { ...pp.accepted, amount: '2' } }, paymentRequirements: { amount: '2', extra: { tabId: TAB } } });
+  assert.deepEqual([no.status, no.body.success, no.body.errorReason], [402, false, 'tab_exhausted']);
+  const dyn = await call('POST', '/settle', { paymentPayload: pp, paymentRequirements: { amount: '0', extra: { tabId: TAB } } });
+  assert.deepEqual([dyn.status, dyn.body.error], [400, 'dynamic_pricing_unsupported']);
+  const other = await call('POST', '/verify', { paymentPayload: { accepted: { scheme: 'exact' } }, paymentRequirements: { amount: '1' } });
+  assert.deepEqual([other.status, other.body.error], [400, 'unsupported_scheme']);
+});
+
+test('redemption: POST /tabs/:id/settle, and the legacy POST /settle with tabId', async () => {
+  assert.equal((await call('POST', `/tabs/${TAB}/settle`, { paymentPayload: { p: 1 } })).status, 200);
+  assert.deepEqual(calls.at(-1), ['settle', TAB, { p: 1 }]);
+  assert.equal((await call('POST', '/settle', { tabId: TAB, paymentPayload: { p: 2 } })).status, 200);
+  assert.deepEqual(calls.at(-1), ['settle', TAB, { p: 2 }]);
 });
 
 test('errors carry a code, a message and details', async () => {

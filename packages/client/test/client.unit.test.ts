@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { TabClient, tabFetch, voucherText } from '../src/client.ts';
+import { TabSeller } from '../../../demo/seller/src/tabSeller.ts';
 import { createServer } from '../../../facilitator/src/server.ts';
 import { DEFAULT_SERVICE_CONFIG, TabService } from '../../../facilitator/src/service.ts';
 import { TabStore } from '../../../facilitator/src/store.ts';
@@ -57,19 +58,13 @@ const fac = createServer(svc, {});
 await new Promise<void>((r) => fac.listen(0, '127.0.0.1', r));
 const FAC = `http://127.0.0.1:${(fac.address() as AddressInfo).port}`;
 
-// A seller that charges 1 CCD per call through Tab.
+// A seller that charges 1 CCD per call through Tab: the demo seller's module, so the client is tested
+// against the same x402 flow (verify before serving, settle after) a real seller runs.
 const PRICE = 1_000_000n;
+const tabSeller = new TabSeller({ facilitator: FAC, payTo: fx.seller, apiKey: 'unused-in-open-mode', network: NET });
 const seller = http.createServer(async (req, res) => {
-  const sig = req.headers['payment-signature'];
-  if (!sig) {
-    const required = { x402Version: 2, accepts: [{ scheme: 'batch-settlement', network: NET, amount: PRICE.toString(), asset: 'CCD', payTo: fx.seller, extra: { facilitator: FAC } }] };
-    res.writeHead(402, { 'payment-required': Buffer.from(JSON.stringify(required)).toString('base64'), 'content-type': 'application/json' }).end(JSON.stringify(required));
-    return;
-  }
-  const payload = JSON.parse(Buffer.from(String(sig), 'base64').toString());
-  const v = await fetch(`${FAC}/verify`, { method: 'POST', body: JSON.stringify({ paymentPayload: payload, paymentRequirements: { amount: PRICE.toString(), extra: { tabId: payload.payload.voucher.tabId } } }) });
-  const body = await v.json();
-  res.writeHead(v.status === 200 ? 200 : 402, { 'content-type': 'application/json' }).end(JSON.stringify(v.status === 200 ? { data: 'result', total: body.tab.cumulativeAmount } : body));
+  const r = await tabSeller.paid('/search', PRICE, req.headers['payment-signature'] as string | undefined, async () => ({ status: 200, body: { data: 'result' } }));
+  res.writeHead(r.status, r.headers).end(JSON.stringify(r.status === 200 ? { ...(r.body as object), total: (await svc.get([...tabSeller.latest.keys()].at(-1)!)).cumulativeAmount } : r.body));
 });
 await new Promise<void>((r) => seller.listen(0, '127.0.0.1', r));
 const SELLER = `http://127.0.0.1:${(seller.address() as AddressInfo).port}`;

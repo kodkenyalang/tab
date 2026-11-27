@@ -11,10 +11,10 @@ What follows off chain cannot be demoed, and we did not test it:
 
 1. The seller holds a debt the agent signed (the vouchers, verifiable against the agent account's keys) and an on-chain delinquency record naming the owner account.
 2. Every Concordium account was opened with an identity issued by a regulated identity provider. The account carries that identity in encrypted form, which no single party can read.
-3. With a court order, the seller asks Concordium's identity disclosure process to reveal who owns the account. Disclosure needs a threshold of the Privacy Guardians (anonymity revokers), by default 2 of 3, to cooperate, and the identity provider to match the result to its records.
-4. The seller then pursues the debt through ordinary legal means.
+3. The seller cannot start disclosure itself. Concordium's process is run by **the Authority conducting an investigation**: it obtains a court order in each Privacy Guardian's jurisdiction, presents it with the encrypted identifier read from the chain, needs 2 of 3 Guardians to decrypt their shares, and then asks the identity provider, with a further court order if the provider is in another jurisdiction. Concordium describes this as *"reserved for exceptional cases of malpractice"*.
+4. So the seller's path is an ordinary legal claim, with the signed vouchers and the on-chain record as evidence. Whether an unpaid tab is a case a court would order disclosure for is a legal question we have not answered and do not claim.
 
-No personal data is collected when a tab opens. Identity is revealed only by due process, and only for an owner who defaulted. This summary follows Concordium's public documentation on identity disclosure; Tab does not touch that process.
+No personal data is collected when a tab opens, and identity is revealed only by a court-ordered process. What Tab adds is that the pseudonymous agent is not anonymous at the base layer: a verified person stands behind every account, and the default is public. Source: Concordium docs, "Identity disclosure processes" (read 27 Nov 2026, `docs/genchi-2026-11-27.md` §6). Tab does not touch that process.
 
 ### Testnet identity is not real KYC (D-014)
 The testnet identity provider issues an identity for any typed-in data. The demo proves the mechanism: credentials are read from chain and checked for expiry, lifetime and provider. It does not prove that a real person was verified. Mainnet identity providers: 0 (Identity Provider 0), 1 Notabene, 2 Digital Trust Solutions, 3 Global FinReg.

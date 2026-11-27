@@ -27,6 +27,9 @@ console.log('now', now.toISOString(), 'month', nowM, 'all credentials expired:',
 
 if (!process.argv.includes('--send')) process.exit(0);
 if (!expired) { console.log('RESULT not run: the credential has not expired yet (run on or after 1 Dec 2026)'); process.exit(1); }
+// A refusal for funds would look like a refusal for the expired credential (kaizen 14 Nov: assert
+// the exact reason). The account was empty until 27 Nov (funded: tx 4300c7f6…adb6, 20,000 CCD).
+if (info.accountAmount.microCcdAmount < 1_000_000n) { console.log(`RESULT not run: lapsed holds ${info.accountAmount.microCcdAmount} µCCD, too little to pay a fee; fund it first`); process.exit(1); }
 
 const sender = AccountAddress.fromBase58(lapsed.address);
 const { nonce } = await node.getNextAccountNonce(sender);

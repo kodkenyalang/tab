@@ -21,7 +21,7 @@ Every Concordium account has an identity credential, so presence alone proves no
 The agent then pays per call with signed off-chain vouchers. The facilitator batches them and settles with **one sponsored transfer**. An agent without an identity-backed owner gets a normal 402 and must prepay.
 
 ## Why only Concordium
-If an owner never pays, the seller's recourse is Concordium's court-order identity disclosure process (2-of-3 Privacy Guardians, account → identity). Credit can be given to a pseudonymous agent with no PII collected, because due process stands behind the account. No other chain has this.
+Every account's identity is held, encrypted, by a regulated identity provider, and Concordium can reveal who stands behind an account, but only under a court order: an investigating Authority obtains orders in the Privacy Guardians' (and possibly the identity provider's) jurisdictions, and 2 of 3 Guardians must decrypt. Concordium reserves this for "exceptional cases of malpractice" (docs: identity disclosure processes, checked 27 Nov). So the seller cannot unmask a defaulter itself. What it has is an agent-signed debt, a public on-chain default under the agent's registry token, and a real person behind the account that a court can reach if the claim warrants it. Whether an unpaid tab warrants it is a legal question we do not answer. No PII is collected when a tab opens. No other chain has identity at the account layer like this.
 
 ## How it works (v0 design)
 | Step | What happens |
@@ -56,7 +56,7 @@ Credit scoring, interest, collections, mainnet funds, privacy-preserving amounts
 | 13–18 Nov | ✅ D-001…D-004 and D-010 closed on 13 Nov. ✅ Voucher format (D-005), minimum settlement (D-015) and offline-agent rules (D-016) closed on 14 Nov. ✅ `tab-ledger` contract with on-chain voucher check, settlement record and delinquency, live on testnet as `13057,0` (D-020, 17 Nov). |
 | 19–22 Nov | Decide when vouchers go on chain (D-024). Walking skeleton: one voucher verified and one tab settled through the running facilitator. Submit Checkpoint 1. |
 | 23–29 Nov | ✅ 22 Nov: facilitator calls the contract, durable state (D-022, D-024). ✅ 25 Nov (offline, not yet on testnet): eligibility wired to the registry; agent token id on the ledger (D-026); ineligible-agent refusals; push channel (D-022); seller keys (D-029); nonce check (D-030); rollover; late payment; agent client; verifiable build. **Left: run it on testnet (D-032) before the 29 Nov kill check.** |
-| 30 Nov–5 Dec | Demo apps, spec draft, failure tests. |
+| 30 Nov–5 Dec | ✅ 27 Nov (offline): demo seller and agent with an end-to-end test, spec draft, failure tests; genchi over HTTPS (`docs/genchi-2026-11-27.md`). Left: testnet run (D-032), then the demo on testnet. |
 | 6–9 Dec | Video, write-up, submission. Feature freeze 6 Dec. |
 
 ## Kill criteria

@@ -59,3 +59,66 @@ test('CachedRegistry: one read per token within the TTL; errors are not cached',
   await c.agent(42n);
   assert.equal(reads, 3);
 });
+
+// ---------------------------------------------------------------- genchi 27 Nov: pinned to the live registry
+// The agentOf return type below is written from the schema embedded in the testnet CIS-8004 module
+// (fixtures.registry.testnet.json, read from CCDScan). The SDK renders it back to the same display,
+// so it is the registry's type; then bytes in that type go through the SDK's own decoder into ours.
+import { Parameter, deserializeTypeValue, displayTypeSchemaTemplate, serializeSchemaType, serializeTypeValue, type SchemaType } from '@concordium/web-sdk';
+const reg = JSON.parse(fs.readFileSync(new URL('./fixtures.registry.testnet.json', import.meta.url), 'utf8'));
+const U32 = 'U32' as const;
+const opt = (item: SchemaType): SchemaType => ({ type: 'Enum', variants: [{ name: 'None', fields: { type: 'None' } }, { name: 'Some', fields: { type: 'Unnamed', fields: [item] } }] });
+const str: SchemaType = { type: 'String', sizeLength: U32 };
+const bytes: SchemaType = { type: 'List', sizeLength: U32, item: { type: 'U8' } };
+const named = (fields: [string, SchemaType][]): SchemaType => ({ type: 'Struct', fields: { type: 'Named', fields: fields.map(([name, field]) => ({ name, field })) } });
+const AGENT_VIEW = named([
+  ['token_id', { type: 'ByteList', sizeLength: 'U8' }],
+  ['owner_account', { type: 'AccountAddress' }],
+  ['agent_uri', opt(str)],
+  ['metadata_hash', opt({ type: 'Array', size: 32, item: { type: 'U8' } })],
+  ['external_reference', opt(named([['contract_address', { type: 'ContractAddress' }], ['kind', { type: 'Enum', variants: [{ name: 'Cis8', fields: { type: 'Unnamed', fields: [named([['key_type', str], ['namespace', str], ['public_key', bytes]])] } }] }]]))],
+  ['on_chain_metadata', { type: 'List', sizeLength: U32, item: named([['key', str], ['value', bytes]]) }],
+  ['agent_wallet', opt({ type: 'AccountAddress' })],
+  ['status', { type: 'Enum', variants: [{ name: 'Active', fields: { type: 'None' } }, { name: 'Revoked', fields: { type: 'None' } }] }],
+  ['registered_at', { type: 'Timestamp' }],
+  ['revoked_at', opt({ type: 'Timestamp' })],
+  ['revocation_reason', opt(str)],
+]);
+const RETURN = opt(AGENT_VIEW);
+const sortKeys = (x: any): any => (Array.isArray(x) ? x.map(sortKeys) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, sortKeys(x[k])])) : x);
+
+test('genchi: our model of agentOf\'s return type renders exactly as the live registry module\'s schema', () => {
+  const ours = JSON.parse(displayTypeSchemaTemplate(serializeSchemaType(RETURN) as any));
+  assert.deepEqual(sortKeys(ours), sortKeys(reg.agentOfReturnDisplay));
+});
+
+test('genchi: values in the registry\'s type, decoded by the SDK, map to the right RegistryAgent', () => {
+  const schema = serializeSchemaType(RETURN);
+  const rt = (value: unknown) => deserializeTypeValue(Parameter.toBuffer(serializeTypeValue(value, schema as any)) as any, schema as any);
+  for (const [label, live] of Object.entries<any>(reg.liveRecords)) {
+    const value = { Some: [{
+      token_id: Buffer.alloc(8, 0).fill(0).toString('hex'), owner_account: live.owner_account,
+      agent_uri: live.agent_uri ? { Some: [live.agent_uri] } : { None: [] }, metadata_hash: { None: [] }, external_reference: { None: [] },
+      on_chain_metadata: [], agent_wallet: live.agent_wallet ? { Some: [live.agent_wallet] } : { None: [] },
+      status: { [live.status]: [] }, registered_at: live.registered_at.replace(/\.\d+\+00:00$/, 'Z'), revoked_at: { None: [] }, revocation_reason: { None: [] },
+    }] };
+    const got = agentFromSchemaJson(rt(value), BigInt(live.token_id_u64));
+    assert.deepEqual(got, { tokenId: BigInt(live.token_id_u64), owner: live.owner_account, agentWallet: live.agent_wallet ?? null, status: live.status }, label);
+  }
+  assert.equal(agentFromSchemaJson(rt({ None: [] }), 999999999n), null, 'an unknown token is None on the live contract');
+});
+
+test('genchi: checkAgent on live testnet records', () => {
+  const r = (k: string) => { const l = reg.liveRecords[k]; return { tokenId: BigInt(l.token_id_u64), owner: l.owner_account, agentWallet: l.agent_wallet ?? null, status: l.status }; };
+  const sep = reg.liveRecords.separate_wallet;
+  assert.deepEqual(checkAgent(r('separate_wallet'), sep.agent_wallet, BigInt(sep.token_id_u64)), { ok: true, owner: sep.owner_account, binding: 'agent_wallet' });
+  assert.equal(checkAgent(r('separate_wallet'), sep.owner_account, BigInt(sep.token_id_u64)).ok, true, 'the owner may also sign (binding: owner)');
+  assert.equal((checkAgent(r('revoked'), reg.liveRecords.revoked.owner_account, 11n) as any).reason, 'agent_revoked');
+  assert.deepEqual(checkAgent(r('no_wallet'), reg.liveRecords.no_wallet.owner_account, 53n).ok, true);
+});
+
+test('genchi: the TokenIdU64 parameter encoding matches a live Registered event (token 1545)', () => {
+  const raw = Buffer.from(reg.registeredEvent.rawHex, 'hex');
+  assert.equal(raw[0], 0xf0);
+  assert.equal(raw.subarray(1, 10).toString('hex'), encodeTokenIdU64(1545n).toString('hex'));
+});

@@ -4,7 +4,7 @@
 
 Built for the [Encode × Concordium Trusted Agents Hackathon](https://www.encodeclub.com/programmes/concordium-trusted-agents-hackathon) (build window opens 19 Nov 2026, submissions close 9 Dec 2026).
 
-> **Status (25 Nov 2026): the facilitator runs as a service; the registry check and ledger 0.2.0 are built but not yet run on testnet.** Verified on testnet up to 22 Nov: the owner-identity check, vouchers, the `tab-ledger` contract (`13057,0`), and the facilitator as an HTTP service that settled a 300-voucher tab with one sponsored transfer, survived `kill -9` twice and recorded a delinquency by itself. Built on 25 Nov and tested offline only (D-032): the Agent Registry check read straight from the CIS-8004 contract, ledger 0.2.0 with the agent's token id and a per-agent record (a verifiable build), late payment after delinquency, rollover, a webhook for settlement requests, seller API keys, and the agent client `packages/client`. Not built yet: the demo seller and agent, and the binding spec. See [What works today](#what-works-today). Evidence: [`docs/genchi-2026-11-13-d001-d002.md`](docs/genchi-2026-11-13-d001-d002.md), [`docs/genchi-2026-11-14-d005-d015-d016.md`](docs/genchi-2026-11-14-d005-d015-d016.md), [`docs/genchi-2026-11-17-d020-d022.md`](docs/genchi-2026-11-17-d020-d022.md), [`docs/genchi-2026-11-22-d024-skeleton.md`](docs/genchi-2026-11-22-d024-skeleton.md).
+> **Status (27 Nov 2026): built end to end; the 0.2.0 parts are not yet run on testnet.** Verified on testnet up to 22 Nov: the owner-identity check, vouchers, the `tab-ledger` contract (`13057,0`), and the facilitator as an HTTP service that settled a 300-voucher tab with one sponsored transfer, survived `kill -9` twice and recorded a delinquency by itself. Built since, tested offline: the Agent Registry check (its decoder pinned on 27 Nov to the schema embedded in the live registry module), ledger 0.2.0 with the agent's token id, explorer-readable events and a verifiable build, late payment, rollover, seller keys, the x402 verify/settle lifecycle with double-spend protection, the agent client, the demo seller and agent with an end-to-end test, and a draft binding spec. Left: the testnet run (D-032). Evidence: [`docs/genchi-2026-11-13-d001-d002.md`](docs/genchi-2026-11-13-d001-d002.md), [`docs/genchi-2026-11-14-d005-d015-d016.md`](docs/genchi-2026-11-14-d005-d015-d016.md), [`docs/genchi-2026-11-17-d020-d022.md`](docs/genchi-2026-11-17-d020-d022.md), [`docs/genchi-2026-11-22-d024-skeleton.md`](docs/genchi-2026-11-22-d024-skeleton.md), [`docs/genchi-2026-11-27.md`](docs/genchi-2026-11-27.md).
 
 ---
 
@@ -42,7 +42,7 @@ The x402 payment protocol already has a batch mode (`batch-settlement`) for this
 
 A seller lets an agent run up a tab **only if** the agent is a registered, active agent *and* its owner's Concordium identity is valid. The agent pays per call with small signed vouchers (no transactions). When the tab is due, the agent signs **one** sponsored transfer for the total.
 
-**Why only Concordium.** Every Concordium account is tied to an identity checked by a regulated identity provider. If an owner never pays, a seller's recourse is Concordium's court-ordered disclosure process (2 of 3 Privacy Guardians must cooperate). That lets a seller extend credit to a pseudonymous agent without collecting any personal data. No other chain offers this.
+**Why only Concordium.** Every Concordium account is tied to an identity checked by a regulated identity provider. That identity can be revealed only under a court order, through an investigating Authority and 2 of 3 Privacy Guardians, and Concordium reserves it for exceptional cases of malpractice. So a seller cannot unmask a defaulter itself; it can lend to a pseudonymous agent knowing that a real, verified person stands behind the account, that the default is public on chain, and that a court can reach that person if a claim warrants it. No personal data is collected when a tab opens. Details and limits: [`docs/limitations.md`](docs/limitations.md).
 
 ---
 
@@ -114,7 +114,7 @@ flowchart TB
     Vouch -. "same voucher bytes" .- Ledger
 ```
 
-Everything except `demo/seller` exists and has tests. The demo seller is planned for 30 Nov–5 Dec.
+Everything here exists and has tests; `demo/seller` and `demo/agent` run the flow end to end (`demo/test/e2e.test.ts`).
 
 ### Trust boundaries
 
@@ -301,14 +301,15 @@ Mainnet providers today: 0 (Identity Provider 0), 1 Notabene, 2 Digital Trust So
 | `tab-ledger` 0.1.0: on-chain voucher check, limit, settlement record, delinquency | **Verified on testnet** (`13057,0`, 17 Nov) |
 | Facilitator as an HTTP service with SQLite state, scheduler, crash recovery | **Verified on testnet** (22 Nov): 300 vouchers over HTTP, one settlement, two `kill -9`, a delinquency recorded by the scheduler |
 | `tab-ledger` 0.2.0: agent token id and owner per tab, per-agent record, `viewAgent`, `viewLedger`; verifiable build | **Built** (25 Nov). 18 contract tests; `verify-build` passes. Not deployed (D-032) |
-| Agent Registry check (`agentOf` straight from CIS-8004), revocation, `agent_delinquent` | **Built** (25 Nov), unit-tested on fakes. Decoder not yet run against the live registry (D-032) |
+| Agent Registry check (`agentOf` straight from CIS-8004), revocation, `agent_delinquent` | **Built** (25 Nov). Decoder pinned to the live registry module's embedded schema and to live records (27 Nov, read through CCDScan); no raw invoke yet (D-032) |
+| x402 lifecycle: `/verify` checks, `/settle` stores and returns the commitment id, `cancel`; one voucher per request, no shared prices in flight | **Built** (27 Nov), unit and end-to-end tests |
 | Late payment after delinquency, rollover of a small debt, webhook, late contact, nonce check | **Built** (25 Nov), unit-tested |
 | Seller API keys, rate limits, owner exposure cap | **Built** (25 Nov), unit-tested |
 | Agent client `packages/client` (`TabClient`, `tabFetch`) | **Built** (25 Nov). 5 tests against a real facilitator on fakes |
+| Demo seller and agent | **Built** (27 Nov). 6 end-to-end tests offline: 300 calls, one transfer, failures, parallel calls, refusals |
+| x402 `batch-settlement` binding spec for Concordium | **Draft** (27 Nov): `spec/scheme_batch_settlement_concordium.md`. Not submitted |
 | Minimum settlement and fee quote from chain parameters | **Verified on testnet** (14 Nov) |
 | Scripted testnet account creation and faucet | **Done** (`spikes/mk_account.mjs`) |
-| Demo seller and agent | Not built (30 Nov–5 Dec) |
-| x402 `batch-settlement` binding spec for Concordium | Not written (30 Nov–5 Dec) |
 
 ---
 
@@ -345,8 +346,8 @@ tab/
 │   │   └── networks.ts      testnet constants
 │   └── test/                unit + live tests
 ├── packages/client/         agent side: TabClient, tabFetch
-├── demo/{seller,agent}/     demo apps (planned)
-├── spec/                    x402 batch-settlement binding draft (planned)
+├── demo/                    seller (x402 resource server), agent, end-to-end test
+├── spec/                    x402 batch-settlement binding draft for Concordium
 ├── spikes/                  evidence scripts; never imported by product code
 └── docs/                    A3s, evidence, runbook, write-up limits
 ```
@@ -360,12 +361,15 @@ Needs Node 22.18 or newer (it runs TypeScript directly; there is no build step).
 ```bash
 cd facilitator
 npm install
-npm test          # 126 unit tests + 11 live tests against Concordium testnet
+npm test          # 141 unit tests + 11 live tests against Concordium testnet
 npm run test:unit # offline only
 
 cd ../packages/client
 npm install
 npm test          # 5 tests against a real facilitator on fakes
+
+cd ../../demo
+npm test          # 6 end-to-end tests: agent -> seller -> facilitator over HTTP
 ```
 
 Live tests skip themselves if the testnet node is unreachable.
@@ -395,7 +399,7 @@ Dates are from the hackathon calendar. Gates and kill criteria are in [`BRIEF.md
 | 17 Nov | Done: D-020, the `tab-ledger` contract with on-chain voucher check, settlement record and delinquency, live on testnet |
 | By 22 Nov | Decide D-024. Facilitator endpoints: a voucher verified and a tab settled through a running service. Hackathon Checkpoint 1 |
 | 23–29 Nov | Built 25 Nov: registry check, agent token id on the ledger (D-026), push channel (D-022), seller keys (D-029), nonce check (D-030), rollover, late payment, agent client, verifiable build. Left: run it all on testnet (D-032) |
-| 30 Nov–5 Dec | Demo apps, binding spec draft, failure tests (kill the facilitator mid-settlement, duplicate vouchers, RPC down) |
+| 30 Nov–5 Dec | Built early, 27 Nov: demo apps, binding spec draft, failure tests (kill mid-settlement, duplicates, out-of-order, RPC down). Left: testnet run of the demo, video |
 | 6–9 Dec | Feature freeze 6 Dec. Video, write-up, submission |
 
 **Fallback:** if no working settlement exists by 29 Nov, switch to the escrow idea (Lockbox) or fold the work into Veto, as agreed in the brief.
@@ -432,6 +436,9 @@ The write-up text for each is in [`docs/limitations.md`](docs/limitations.md); o
 | [`docs/a3-eligibility.md`](docs/a3-eligibility.md) | Who gets a tab: registry, ledger record, exposure, owner identity |
 | [`docs/genchi-2026-11-22-d024-skeleton.md`](docs/genchi-2026-11-22-d024-skeleton.md) | On-chain evidence: the facilitator as a service, crash recovery, the SDK hash bug |
 | [`docs/limitations.md`](docs/limitations.md) | Known limits, written for the submission |
+| [`docs/genchi-2026-11-27.md`](docs/genchi-2026-11-27.md) | Every layer checked on 27 Nov: registry schema, live registry, our ledger on the explorer, SDK versions, spec text, disclosure docs |
+| [`spec/scheme_batch_settlement_concordium.md`](spec/scheme_batch_settlement_concordium.md) | Draft x402 binding: batch-settlement on Concordium |
+| [`demo/README.md`](demo/README.md) | The demo seller and agent |
 | [`docs/runbook.md`](docs/runbook.md) | Running the facilitator, seller keys, held tabs, recovery |
 | [`docs/upstream-issues.md`](docs/upstream-issues.md) | Drafts of the two upstream reports (not filed) |
 | [`SKILLS.md`](SKILLS.md) | Tools and knowledge needed |

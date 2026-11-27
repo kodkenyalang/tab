@@ -6,11 +6,37 @@ Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Security**. Include 
 
 ## [Unreleased]
 
+### 27 Nov 2026: genchi genbutsu, demo, binding draft
+Genchi over HTTPS (this session had no gRPC): CCDScan GraphQL, the hosted registry service and indexer, wallet-proxy, npm tarballs, the x402 spec repo and Concordium's docs. Record: `docs/genchi-2026-11-27.md`.
+
+#### Added
+- `demo/seller` (`TabSeller`: the x402 resource-server half for `batch-settlement`; `GET /quote` demo API) and `demo/agent` (`runAgent`). `demo/test/e2e.test.ts`: agent → seller → facilitator over HTTP with seller keys on: 300 calls and one transfer for exactly their total; a failed call costs nothing; 10 parallel calls are 10 prices; revoked and ineligible agents get no tab; a forged header never reaches the handler. 6 tests.
+- `spec/scheme_batch_settlement_concordium.md`: draft binding covering the seven required items (commitment format, verification rules, storage, double-spend prevention, expiry, redemption, trust model), with error codes and what is not supported.
+- `spikes/register_agent.mjs`: registers the demo agent in CIS-8004 testnet with the parameter from the registry's own builder (none of our accounts owned a token).
+- `facilitator/test/fixtures.registry.testnet.json` and four tests pinning the decoder to the schema embedded in the live CIS-8004 module (rendered back identically through the SDK), to live records, and to a live `Registered` event's token-id bytes.
+- `facilitator/test/release.unit.test.ts`: the committed ledger release matches `SHA256SUMS` and embeds the event schema and every entrypoint the facilitator calls.
+- Chaos tests: the node unreachable on every path (fails closed, nothing written); a settlement in flight across a node outage is never reopened.
+
+#### Changed
+- **x402 lifecycle (breaking for sellers).** `POST /verify` checks a voucher and stores nothing; `POST /settle` with a `batch-settlement` payload stores it and returns the commitment id `<ledger>/<tab>/<seq>` as `transaction`; `cancel: true` releases a voucher whose request failed. Redemption moved to `POST /tabs/:id/settle` (`POST /settle` with `tabId` still works). The charged amount must equal the voucher's price (`dynamic_pricing_unsupported`, D-037).
+- **Reservations (D-039):** a voucher checked by `/verify` is reserved for its request for 120 s. New refusals `voucher_pending`, `voucher_already_used`; out-of-order requests are accepted where a full price separates neighbours.
+- **Ledger 0.2.0 declares its event type** (D-038); new verifiable release, module `9d8007a6608e2ec06c8fff7ac0ec8e5878cc20df89f9d066fae03469f1667a8e`.
+- `packages/client`: x402 v2 `PaymentPayload` shape (`accepted`, no top-level `scheme`/`network`); concurrent `voucher()` calls take distinct `seq`s; `settle()` uses `POST /tabs/:id/settle`.
+- `spikes/d026_testnet.mjs`: each paid call is `/verify` then `/settle`. `spikes/d013_lapsed_probe.mjs` refuses to send without funds.
+- Disclosure wording in `BRIEF.md`, `README.md`, `docs/limitations.md`: disclosure is started by an investigating Authority under court orders and reserved for exceptional cases of malpractice; a seller cannot start it.
+
+#### Fixed
+- Explorers could not decode the ledger's events (D-038).
+- Double spend across concurrent requests (D-039), and the client's same-`seq` race.
+
+#### Testnet actions
+- Funded the `lapsed` test account from the faucet (20,000 CCD, tx `4300c7f64b6daa4c6e2c06b2a5c9a305b383d201baea715a95898316e735adb6`) so D-013 tests the credential, not the balance.
+
 ### 25–26 Nov 2026 (not yet run on testnet: D-032)
 #### Added
 - **Agent Registry check (D-026, D-009).** `facilitator/src/registry.ts`: reads the agent's CIS-8004 record (`agentOf`) straight from the registry contract over gRPC, decoded with the schema embedded in the registry's module; no hosted MCP or indexer. `POST /tabs` takes `agentTokenId` or `agentBadge` (Base58Check token address). The agent must be Active and the signing account must be its owner or `agentWallet`. The owner whose identity is checked is the registry owner. New refusals: `agent_not_registered`, `agent_revoked`, `agent_not_bound`, `owner_mismatch`, `registry_unavailable`. Each voucher re-checks the registry (60 s cache), so a revoked agent loses credit.
 - **`tab-ledger` 0.2.0.** Init takes the registry address. `openTab` takes the agent token id and the owner; both are stored per tab and logged in `TabOpened` and `AgentDelinquent`. A per-agent record (`viewAgent`: tabs opened, delinquencies, unpaid delinquent debt, last delinquent tab), reduced by a late `recordSettlement`. `viewLedger` returns owner, network and registry. 18 contract tests (5 new), one of them a byte-for-byte pin of every parameter and view shared with the TypeScript tests (`facilitator/test/fixtures.ledger-encoding.json`).
-- Verifiable build (D-027): `ledger.sh verifiable`, release in `contracts/releases/tab-ledger-0.2.0` (module `0fc9eecd…d79a31c`, "Source and module match"). Not deployed yet.
+- Verifiable build (D-027): `ledger.sh verifiable`, release in `contracts/releases/tab-ledger-0.2.0` (module `9d8007a6…1667a8e`, "Source and module match"). Not deployed yet.
 - Unpaid delinquency on the ledger refuses new tabs for that agent token (`agent_delinquent`).
 - **Late payment.** A delinquent tab can be paid in full; after finality the tab is `recording` until `recordSettlement` is on the ledger, which clears the agent's unpaid record. Idempotent and retried by the scheduler.
 - **Exposure cap per owner identity (D-012):** `maxOwnerExposure` (default 3,000 CCD, `TAB_MAX_OWNER_EXPOSURE`), refusal `owner_exposure_exceeded`.

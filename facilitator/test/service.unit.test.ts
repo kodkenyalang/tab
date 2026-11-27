@@ -683,3 +683,125 @@ test('late payment: a delinquent tab can still be paid in full; the ledger recor
   assert.equal((await openTab(e)).created, true, 'paid up: credit again');
   assert.deepEqual(await e.svc.tick(), [], 'recording is idempotent and finished');
 });
+
+// ---------------------------------------------------------------- x402 lifecycle (genchi 27 Nov)
+test('x402 lifecycle: a check (POST /verify) stores nothing; the store (POST /settle) does, and returns the commitment id', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  const v1 = await voucherFor(t, 1, PRICE);
+  const check = await e.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v1 }, { store: false });
+  assert.deepEqual([check.isValid, check.isValid && check.commitment], [true, `13057,0/${tab.tabId}/1`]);
+  assert.equal(e.svc.get(tab.tabId).seq, 0, 'a check does not move the tab');
+  assert.equal(e.svc.events(tab.tabId).filter((x) => x.type === 'voucher').length, 0);
+  const stored = await e.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v1 });
+  assert.equal(stored.isValid && stored.applied, true);
+  assert.equal(e.svc.get(tab.tabId).seq, 1);
+  // The call for v2 failed after the check: the seller never settles it, so the agent's next voucher replaces it.
+  const v2 = await voucherFor(t, 2, 2n * PRICE);
+  assert.equal((await e.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v2 }, { store: false })).isValid, true);
+  const v3 = await voucherFor(t, 3, 2n * PRICE);
+  assert.equal((await e.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v3 })).isValid, true);
+  assert.deepEqual([e.svc.get(tab.tabId).seq, e.svc.get(tab.tabId).cumulativeAmount], [3, (2n * PRICE).toString()], 'charged for two served calls, not three');
+});
+
+test('double spend: one voucher authorizes one call; calls in flight must not share a price; out-of-order settles are covered', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  const check = (v: unknown) => e.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v }, { store: false });
+  const settle = (v: unknown) => e.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v });
+  const why = (r: any) => (r.isValid ? 'ok' : r.invalidReason);
+
+  const v1 = await voucherFor(t, 1, PRICE);
+  assert.equal(why(await check(v1)), 'ok');
+  assert.equal(why(await check(v1)), 'voucher_pending', 'the same voucher on a second concurrent call');
+  // A second call in flight must build on the reserved one, not on what is stored.
+  assert.equal(why(await check(await voucherFor(t, 2, PRICE + 1n))), 'amount_insufficient', 'overlapping totals would pay two calls with one price');
+  const v2 = await voucherFor(t, 2, 2n * PRICE);
+  assert.equal(why(await check(v2)), 'ok');
+  // Settled out of order: v2 first, then v1, which v2's total already includes.
+  const s2 = await settle(v2), s1 = await settle(v1);
+  assert.deepEqual([s2.isValid, s1.isValid, (s1 as any).superseded, (s1 as any).commitment], [true, true, true, `13057,0/${tab.tabId}/2`]);
+  assert.equal(e.svc.get(tab.tabId).cumulativeAmount, (2n * PRICE).toString());
+  assert.equal(why(await check(v2)), 'voucher_already_used', 'a stored voucher cannot pay for another call');
+  assert.equal(why(await check(v1)), 'voucher_stale');
+});
+
+test('double spend: a reservation lapses, so a failed call frees its voucher\'s place', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  const check = (v: unknown) => e.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v }, { store: false });
+  assert.equal((await check(await voucherFor(t, 1, PRICE))).isValid, true);
+  e.clock.advance(121_000);
+  const again = await check(await voucherFor(t, 2, PRICE));
+  assert.equal(again.isValid, true, 'after the reservation lapsed, the next voucher builds on what is stored');
+});
+
+test('cancel: a failed call releases its voucher, so the agent can sign the same place again at once', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  const check = (v: unknown) => e.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v }, { store: false });
+  const v1 = await voucherFor(t, 1, PRICE);
+  assert.equal((await check(v1)).isValid, true);
+  assert.equal((await check(v1)).isValid, false, 'still reserved');
+  assert.deepEqual(await e.svc.release({ tabId: tab.tabId, voucher: v1 }), { released: true });
+  assert.equal((await check(v1)).isValid, true, 'free again after cancel');
+  assert.deepEqual(await e.svc.release({ tabId: tab.tabId, voucher: await voucherFor(t, 1, 2n * PRICE) }), { released: false }, 'only the exact voucher releases');
+  assert.equal(e.svc.get(tab.tabId).seq, 0, 'nothing stored');
+});
+
+test('double spend: calls in flight may arrive out of order, but each keeps its own price gap', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  const check = (v: unknown) => e.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v }, { store: false });
+  const why = (r: any) => (r.isValid ? 'ok' : r.invalidReason);
+  const v3 = await voucherFor(t, 3, 3n * PRICE), v1 = await voucherFor(t, 1, PRICE), v2 = await voucherFor(t, 2, 2n * PRICE);
+  assert.equal(why(await check(v3)), 'ok', 'the third call arrives first');
+  assert.equal(why(await check(v1)), 'ok');
+  assert.equal(why(await check(await voucherFor(t, 2, 2n * PRICE + 1n))), 'amount_insufficient', 'would leave voucher 3 less than a price above it');
+  assert.equal(why(await check(v2)), 'ok');
+  for (const v of [v2, v3, v1]) assert.equal((await e.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v })).isValid, true);
+  assert.deepEqual([e.svc.get(tab.tabId).seq, e.svc.get(tab.tabId).cumulativeAmount], [3, (3n * PRICE).toString()]);
+});
+
+// ---------------------------------------------------------------- chaos: the node is down (AGENT.md §7)
+test('chaos: with the node unreachable every path fails closed, nothing is accepted and nothing is written', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  await verify(e, tab.tabId, await voucherFor(t, 1, 90n * PRICE), 90n * PRICE);
+  const down = async () => { throw new Error('UNAVAILABLE: No connection established'); };
+  const writesBefore = [...e.ledger.writes];
+  Object.assign(e.chain, { accountKeys: down, feeQuote: down, transactionStatus: down, nextNonce: down,
+    ownerVerdict: async () => ({ eligible: false, reasons: [], validCredentials: 0, threshold: 0, earliestValidTo: null, error: 'UNAVAILABLE' }) });
+  e.registry.down = true;
+  e.ledger.failViewAgent = true;
+
+  const v = await verify(e, tab.tabId, await voucherFor(t, 2, 91n * PRICE));
+  assert.equal(!v.isValid && v.invalidReason, 'chain_unavailable', 'no keys, no credit');
+  await assert.rejects(openTab(e), (err: TabError) => err.code === 'registry_unavailable' && err.status === 503);
+  e.registry.down = false;
+  await assert.rejects(openTab(e), (err: TabError) => err.code === 'chain_unavailable', 'ledger record unreadable');
+  e.ledger.failViewAgent = false;
+  await assert.rejects(openTab(e), (err: TabError) => err.code === 'owner_not_eligible' && err.details.error === 'UNAVAILABLE', 'identity unreadable means not eligible');
+  await assert.rejects(e.svc.settlementInfo(tab.tabId), (err: TabError) => err.code === 'chain_unavailable');
+  await assert.rejects(e.svc.settle(tab.tabId, payment('90000000')), (err: TabError) => err.code === 'chain_unavailable');
+  assert.equal(e.svc.get(tab.tabId).cumulativeAmount, (90n * PRICE).toString());
+  assert.deepEqual(e.ledger.writes, writesBefore);
+  assert.equal(e.settler.submitted.length, 0);
+});
+
+test('chaos: a settlement in flight when the node goes down stays settling, then resolves when it is back', async () => {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  await verify(e, tab.tabId, await voucherFor(t, 1, 90n * PRICE), 90n * PRICE);
+  e.settler.mode = 'lost_after_submit';
+  await e.svc.settle(tab.tabId, payment('90000000'));
+  const status = e.chain.transactionStatus;
+  e.chain.transactionStatus = async () => { throw new Error('UNAVAILABLE'); };
+  e.clock.advance((2_000_000_000 - 1_800_000_000 + 61) * 1000); // even past the transfer's expiry
+  await e.svc.tick();
+  assert.equal(e.svc.get(tab.tabId).status, 'settling', 'no answer from the chain is not an answer: never reopened');
+  e.chain.transactionStatus = status;
+  e.txs.set(e.settler.submitted[0], 'finalized');
+  await e.svc.tick();
+  assert.equal(e.svc.get(tab.tabId).status, 'settled');
+});

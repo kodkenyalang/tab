@@ -1,0 +1,237 @@
+{
+ "_note": "Genchi 27 Nov 2026 (docs/genchi-2026-11-27.md). agentOf's parameter and return type as displayed by CCDScan from the schema embedded in the testnet CIS-8004 module, and live records read through the hosted registry service (agent_of). Our decoder is pinned to the display; checkAgent to the records.",
+ "registry": "12802,0",
+ "moduleRef": "0e57473715d1c2a364fa626b8783688db32b7fac9d0e2fc97043da91e1a7d3eb",
+ "contractName": "CIS-8004",
+ "source": "api-ccdscan.testnet.concordium.com/api/graphql moduleReferenceEvent.displaySchema, read 2026-11-27",
+ "agentOfParameterDisplay": "<String with lowercase hex>",
+ "agentOfReturnDisplay": {
+  "Enum": [
+   {
+    "None": []
+   },
+   {
+    "Some": [
+     {
+      "agent_uri": {
+       "Enum": [
+        {
+         "None": []
+        },
+        {
+         "Some": [
+          "<String>"
+         ]
+        }
+       ]
+      },
+      "agent_wallet": {
+       "Enum": [
+        {
+         "None": []
+        },
+        {
+         "Some": [
+          "<AccountAddress>"
+         ]
+        }
+       ]
+      },
+      "external_reference": {
+       "Enum": [
+        {
+         "None": []
+        },
+        {
+         "Some": [
+          {
+           "contract_address": {
+            "index": "<UInt64>",
+            "subindex": "<UInt64>"
+           },
+           "kind": {
+            "Enum": [
+             {
+              "Cis8": [
+               {
+                "key_type": "<String>",
+                "namespace": "<String>",
+                "public_key": [
+                 "<UInt8>"
+                ]
+               }
+              ]
+             }
+            ]
+           }
+          }
+         ]
+        }
+       ]
+      },
+      "metadata_hash": {
+       "Enum": [
+        {
+         "None": []
+        },
+        {
+         "Some": [
+          [
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>",
+           "<UInt8>"
+          ]
+         ]
+        }
+       ]
+      },
+      "on_chain_metadata": [
+       {
+        "key": "<String>",
+        "value": [
+         "<UInt8>"
+        ]
+       }
+      ],
+      "owner_account": "<AccountAddress>",
+      "registered_at": "<Timestamp (e.g. `2000-01-01T12:00:00Z`)>",
+      "revocation_reason": {
+       "Enum": [
+        {
+         "None": []
+        },
+        {
+         "Some": [
+          "<String>"
+         ]
+        }
+       ]
+      },
+      "revoked_at": {
+       "Enum": [
+        {
+         "None": []
+        },
+        {
+         "Some": [
+          "<Timestamp (e.g. `2000-01-01T12:00:00Z`)>"
+         ]
+        }
+       ]
+      },
+      "status": {
+       "Enum": [
+        {
+         "Active": []
+        },
+        {
+         "Revoked": []
+        }
+       ]
+      },
+      "token_id": "<String with lowercase hex>"
+     }
+    ]
+   }
+  ]
+ },
+ "registeredEvent": {
+  "_note": "Registered event of token 1545 (tx 75d9af90\u20262553), raw bytes from the indexer: tag 0xf0, then TokenIdU64 as u8 length 8 + u64 LE.",
+  "rawHex": "f0080906000000000000cc27ec4e0139073cc8b526dcf10f04b158fec46a9caec3916a36d5b69d1ac976000000f9e5f41ca2010000",
+  "tokenId": 1545
+ },
+ "liveRecords": {
+  "revoked": {
+   "network": "testnet",
+   "token_address": "JyP9U6SVHZgayqA5XfHfA",
+   "token_id": "11",
+   "token_id_u64": 11,
+   "owner_account": "3oPfuWN3BfDHa2GFstC9SkrSFkTWFKdrg2c9cLdpGjphewLJeL",
+   "agent_uri": "<script src=\"https://gist.github.com/TheoCCD/80fc9457230257cee7d4da026ce65f60.js\"></script>",
+   "metadata_hash_hex": "f5d1ca546953066e0719bee6f4e61f0e545ded865d8bba85b1f5f4ed78d18ddf",
+   "agent_wallet": "3oPfuWN3BfDHa2GFstC9SkrSFkTWFKdrg2c9cLdpGjphewLJeL",
+   "status": "Revoked",
+   "registered_at": "2026-05-29T09:19:46.702+00:00",
+   "revoked_at": "2026-05-29T14:25:18.790+00:00",
+   "revocation_reason": "was just a test, purpously made to be wrong"
+  },
+  "separate_wallet": {
+   "network": "testnet",
+   "token_address": "JyP9W3BqNnhT2Z1bPpWUT",
+   "token_id": "882",
+   "token_id_u64": 882,
+   "owner_account": "4XvKUB5DupfotZED6ZCP1a1tVg3KCM65fsfq6cGUzGtX3TWsnX",
+   "agent_uri": "https://testnet.agenticrisk.io/agent-cards/6293d007ff5b0a77efdeec725b4793574ff1498004fa5f6b59d8462558c42294.json",
+   "metadata_hash_hex": "6293d007ff5b0a77efdeec725b4793574ff1498004fa5f6b59d8462558c42294",
+   "external_reference": {
+    "contract_address": {
+     "index": 12801,
+     "subindex": 0
+    },
+    "kind": "Cis8",
+    "key": {
+     "namespace": "solana:devnet",
+     "key_type": "ed25519",
+     "public_key_hex": "34857e4061edfd2199c57641842cc08e73133691a71f2f2ead12777ea215c846"
+    }
+   },
+   "agent_wallet": "3TQPM3BmXjumRmj27ZFAApWJzfqJojrL2jUzX86EtjBcbggRta",
+   "status": "Active",
+   "registered_at": "2026-09-25T21:38:08.108+00:00"
+  },
+  "no_wallet": {
+   "network": "testnet",
+   "token_address": "JyP9UtQiQedZq58qyrvnM",
+   "token_id": "53",
+   "token_id_u64": 53,
+   "owner_account": "4pNotsG1UCNQzNMPX19wdL9neufpBG3DwAdQSuuvY2mk9AcVi4",
+   "status": "Active",
+   "registered_at": "2026-06-12T01:12:35.594+00:00"
+  },
+  "owner_wallet": {
+   "network": "testnet",
+   "token_address": "JyP9TuVfyJhJganGq2W8d",
+   "token_id": "1",
+   "token_id_u64": 1,
+   "owner_account": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+   "agent_uri": "https://tippingservice.co.uk/agents/quiet_ledger_63/.well-known/agent-card.json",
+   "metadata_hash_hex": "6a392bdd3b18058f65514540c71531aee67258269135e2c2e13222383ed4bc02",
+   "agent_wallet": "3dt3UMPzRASZndjmKpSWgCP2HhmoxZrgs8FDPtZjNHZzj13hhB",
+   "status": "Active",
+   "registered_at": "2026-05-27T14:28:14.534+00:00"
+  }
+ },
+ "unknownToken": {
+  "tokenId": "999999999",
+  "agentOf": null
+ }
+}

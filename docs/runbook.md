@@ -20,6 +20,9 @@ node src/main.ts --hash-key "$(openssl rand -hex 24)"
 ```
 Give the seller the key itself, and put the printed hash in the file. Without `TAB_SELLER_KEYS` the facilitator refuses to bind anything but 127.0.0.1.
 
+## How a seller calls the facilitator (x402, 27 Nov)
+Per paid request: `POST /verify` before serving (checks, reserves the voucher for 120 s), then `POST /settle` after serving (stores it; `transaction` is the commitment id), or `POST /settle` with `cancel: true` if the request failed. Redemption is `POST /tabs/:id/settle`. `demo/seller/src/tabSeller.ts` does all of this. Reservations live in memory: after a restart, requests that were in flight are not protected against sharing a price (D-036).
+
 ## Tab states that need a person
 
 ### `held`: a settlement was not found by its hash, but the agent's nonce moved (D-030)

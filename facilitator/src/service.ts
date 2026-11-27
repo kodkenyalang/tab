@@ -21,7 +21,7 @@ import { checkAgent, parseAgentRef, type AgentRefusal, type Registry } from './r
 import { assertLimitCoversMinimum, decideSettlement, type FeeQuote, type SettleDecision } from './settlement.ts';
 import type { TabRecord, TabStatus, TabStore } from './store.ts';
 import {
-  applyVoucher, fromWire, signedByAgent, toWire, verifyVoucher, type AccountKeys, type SignedVoucher, type TabTerms, type VoucherRefusal,
+  applyVoucher, fromWire, signedByAgent, toWire, verifyVoucher, voucherMessage, type AccountKeys, type SignedVoucher, type TabTerms, type VoucherRefusal,
 } from './voucher.ts';
 import type { LiveVerdict } from './chain.ts';
 
@@ -121,9 +121,15 @@ export type VerifyRequest = {
   voucher: unknown;
 };
 
-export type VerifyRefusal = VoucherRefusal | AgentRefusal | 'unknown_tab' | 'tab_not_open' | 'tab_due' | 'chain_unavailable' | 'registry_unavailable';
+export type VerifyRefusal = VoucherRefusal | AgentRefusal | 'unknown_tab' | 'tab_not_open' | 'tab_due' | 'chain_unavailable' | 'registry_unavailable'
+  /** A check (POST /verify) for a voucher that already paid for a call, or that is reserved for one in flight. */
+  | 'voucher_already_used' | 'voucher_pending';
 export type VerifyResult =
-  | { isValid: true; payer: string; applied: boolean; tab: TabSummary }
+  /**
+   * `commitment` is the x402 commitment identifier, "<ledger>/<tabId>/<seq>": the voucher it names
+   * is stored (or, for a check, would be). `applied` is false for an exact duplicate of the latest.
+   */
+  | { isValid: true; payer: string; applied: boolean; commitment: string; superseded?: boolean; tab: TabSummary }
   | { isValid: false; invalidReason: VerifyRefusal; invalidMessage: string; payer?: string; tab?: TabSummary };
 
 export type TabSummary = {
@@ -176,8 +182,21 @@ export function dunningPolicyFor(graceSeconds: number): D.DunningPolicy {
   return p;
 }
 
+/** How long a voucher checked by POST /verify stays reserved for its call (the seller's handler time). */
+export const RESERVE_MS = 120_000;
+
 export class TabService {
   private readonly locks = new Map<string, Promise<unknown>>();
+  /**
+   * Vouchers checked by POST /verify and not yet stored by POST /settle, per tab. A reserved voucher
+   * cannot be checked again (one voucher, one call). Calls in flight may arrive in any order, so a
+   * new voucher may land between two others, but only where both gaps hold a full price: the total
+   * just below it plus its price, and its total plus the price of the reserved voucher just above.
+   * So two calls in flight never share one price. In memory: a restart forgets reservations (D-036).
+   */
+  private readonly reserved = new Map<string, { sv: SignedVoucher; price: bigint; until: number }[]>();
+  /** Reserved vouchers overtaken by a later stored one: their call is paid by the later total. */
+  private readonly covered = new Map<string, { seq: number; text: string; until: number }[]>();
   private readonly d: Deps;
   constructor(d: Deps) { this.d = d; }
 
@@ -415,7 +434,13 @@ export class TabService {
   }
 
   // ---------------------------------------------------------------- verify
-  async verify(req: VerifyRequest): Promise<VerifyResult> {
+  /**
+   * Check a voucher for one call and, with `store` (the default), accept it. The x402 lifecycle for
+   * batch-settlement (genchi 27 Nov): POST /verify checks only (`store: false`) before the seller
+   * serves; POST /settle stores (`store: true`) after it served, so a call that failed charges nothing.
+   */
+  async verify(req: VerifyRequest, opts: { store?: boolean } = {}): Promise<VerifyResult> {
+    const store = opts.store ?? true;
     let sv: SignedVoucher;
     try { sv = fromWire(req.voucher); } catch (e) { throw new TabError(400, 'bad_voucher', (e as Error).message); }
     let price: Atomic;
@@ -448,15 +473,64 @@ export class TabService {
       }
 
       const terms: TabTerms = { network: r.network, ledger: r.ledger, tabId: r.tabId, agent: r.agent, payTo: r.payTo, asset: r.asset, limit: atomic(r.limit) };
-      const progress = { latest: r.latest ? fromWire(r.latest) : null };
-      const v = await verifyVoucher(sv, terms, progress, keys, { now: Math.floor(now / 1000), price, minExpiry: r.minVoucherExpiry });
-      if (!v.ok) return { isValid: false, invalidReason: v.reason, invalidMessage: v.detail, payer: r.agent, tab: this.summary(r) } as VerifyResult;
+      const stored = r.latest ? fromWire(r.latest) : null;
+      const storedSeq = stored?.voucher.seq ?? 0;
+      const text = voucherMessage(sv.voucher);
+      const live = (this.reserved.get(r.tabId) ?? []).filter((x) => x.until > now && x.sv.voucher.seq > storedSeq);
+      this.reserved.set(r.tabId, live);
+      const refuse = (invalidReason: VerifyRefusal, invalidMessage: string) => ({ isValid: false, invalidReason, invalidMessage, payer: r.agent, tab: this.summary(r) }) as VerifyResult;
+      const commitment = (seq: number) => `${r.ledger}/${r.tabId}/${seq}`;
+
+      if (!store) {
+        // A check authorizes one call. The voucher must be new: above what is stored and above every reservation.
+        if (stored && sv.voucher.seq === storedSeq && voucherMessage(stored.voucher) === text) return refuse('voucher_already_used', `voucher ${storedSeq} already paid for a call; sign seq ${storedSeq + 1}`);
+        if (live.some((x) => x.sv.voucher.seq === sv.voucher.seq)) return refuse('voucher_pending', `voucher ${sv.voucher.seq} is reserved for a call in flight; sign a new one`);
+        const seq = sv.voucher.seq;
+        const below = live.filter((x) => x.sv.voucher.seq < seq).reduce<SignedVoucher | null>((a, x) => (!a || x.sv.voucher.seq > a.voucher.seq ? x.sv : a), null) ?? stored;
+        const above = live.filter((x) => x.sv.voucher.seq > seq).reduce<{ sv: SignedVoucher; price: bigint } | null>((a, x) => (!a || x.sv.voucher.seq < a.sv.voucher.seq ? x : a), null);
+        const v = await verifyVoucher(sv, terms, { latest: below }, keys, { now: Math.floor(now / 1000), price, minExpiry: r.minVoucherExpiry });
+        if (!v.ok) return refuse(v.reason, v.detail);
+        if (above && above.sv.voucher.cumulativeAmount - sv.voucher.cumulativeAmount < above.price) {
+          return refuse('amount_insufficient', `voucher ${above.sv.voucher.seq} in flight already counts this total; sign a total of at least ${above.sv.voucher.cumulativeAmount + price} with a higher seq`);
+        }
+        live.push({ sv, price, until: now + RESERVE_MS });
+        return { isValid: true, payer: r.agent, applied: true, commitment: commitment(sv.voucher.seq), tab: this.summary(r) } as VerifyResult;
+      }
+
+      // Store. A reserved voucher overtaken by a later stored one is paid for by that later total.
+      const cov = (this.covered.get(r.tabId) ?? []).filter((x) => x.until > now);
+      this.covered.set(r.tabId, cov);
+      if (stored && sv.voucher.seq < storedSeq && cov.some((x) => x.seq === sv.voucher.seq && x.text === text)) {
+        return { isValid: true, payer: r.agent, applied: false, superseded: true, commitment: commitment(storedSeq), tab: this.summary(r) } as VerifyResult;
+      }
+      const v = await verifyVoucher(sv, terms, { latest: stored }, keys, { now: Math.floor(now / 1000), price, minExpiry: r.minVoucherExpiry });
+      if (!v.ok) return refuse(v.reason, v.detail);
       if (v.applied) {
-        r.latest = toWire(applyVoucher(progress, sv, v).latest!);
+        r.latest = toWire(applyVoucher({ latest: stored }, sv, v).latest!);
         r.updatedAt = now;
         this.d.store.save(r, { at: now, type: 'voucher', data: { seq: sv.voucher.seq, cumulativeAmount: sv.voucher.cumulativeAmount.toString(), price: price.toString() } });
+        for (const x of live) if (x.sv.voucher.seq < sv.voucher.seq) cov.push({ seq: x.sv.voucher.seq, text: voucherMessage(x.sv.voucher), until: x.until });
+        this.reserved.set(r.tabId, live.filter((x) => x.sv.voucher.seq > sv.voucher.seq));
       }
-      return { isValid: true, payer: r.agent, applied: v.applied, tab: this.summary(r) } as VerifyResult;
+      return { isValid: true, payer: r.agent, applied: v.applied, commitment: commitment(sv.voucher.seq), tab: this.summary(r) } as VerifyResult;
+    });
+  }
+
+  /**
+   * The seller's call failed after POST /verify: release the voucher's reservation (x402 `cancel`)
+   * so the agent's next voucher can take its place. Stores nothing. Only the exact checked voucher
+   * releases its reservation.
+   */
+  async release(req: { tabId: string; voucher: unknown }): Promise<{ released: boolean }> {
+    let sv: SignedVoucher;
+    try { sv = fromWire(req.voucher); } catch (e) { throw new TabError(400, 'bad_voucher', (e as Error).message); }
+    if (req.tabId !== sv.voucher.tabId) throw new TabError(400, 'bad_request', 'the voucher names a different tab than the request');
+    return this.locked(req.tabId, async () => {
+      const text = voucherMessage(sv.voucher);
+      const live = this.reserved.get(req.tabId) ?? [];
+      const rest = live.filter((x) => !(x.sv.voucher.seq === sv.voucher.seq && voucherMessage(x.sv.voucher) === text));
+      this.reserved.set(req.tabId, rest);
+      return { released: rest.length !== live.length };
     });
   }
 

@@ -7,8 +7,17 @@
 //   GET  /tabs/:id/events               the tab's history, one event per state change
 //   GET  /tabs/:id/settlement           what the agent must sign to settle (x402 exact requirements)
 //   POST /tabs/:id/record               put the latest voucher on the ledger now (seller only)
-//   POST /verify                        x402-style: verify and accept one voucher for one call (seller only)
-//   POST /settle                        x402-style: submit the agent-signed settlement, wait for finality
+//   POST /tabs/:id/settle               redeem: submit the agent-signed transfer for the tab, wait for finality
+//   POST /verify                        x402: check one voucher for one call, store nothing (seller only)
+//   POST /settle                        x402: store the voucher after the call was served; returns the
+//                                       commitment id "<ledger>/<tab>/<seq>" as `transaction` (seller only).
+//                                       With `cancel: true`: the call failed; release the voucher, charge nothing.
+//                                       Legacy: a body with `tabId` is a redemption, as POST /tabs/:id/settle.
+//
+// x402 lifecycle for batch-settlement (genchi 27 Nov, spec/scheme_batch_settlement_concordium.md):
+// the seller verifies before serving and settles after, so a call that failed charges nothing. The
+// charged amount must equal the price the voucher paid for: no dynamic pricing, because the ledger
+// records the signed total at delinquency.
 //
 // Who may call what (D-029). With seller keys configured:
 //   - /verify and /tabs/:id/record need `Authorization: Bearer <key>`, and the key's seller must be
@@ -138,19 +147,40 @@ export function createServer(svc: TabService, supported: SupportedInfo, opts: Se
         asSeller(req, tabId);
         return send(200, await svc.recordLatest(tabId));
       }
-      if (m === 'POST' && url.pathname === '/verify') {
-        // x402 facilitator shape: { paymentPayload: { payload: <voucher> }, paymentRequirements: { amount, extra: { tabId } } }
-        const b = await body(req);
-        const id = b?.paymentRequirements?.extra?.tabId;
-        asSeller(req, id);
-        const r = await svc.verify({ tabId: id, price: b?.paymentRequirements?.amount, voucher: b?.paymentPayload?.payload });
-        return send(r.isValid ? 200 : 402, r);
-      }
-      if (m === 'POST' && url.pathname === '/settle') {
-        const b = await body(req);
-        if (typeof b?.tabId !== 'string' || !/^[0-9a-f]{32}$/.test(b.tabId)) throw new TabError(400, 'bad_request', 'tabId is required');
-        const r = await svc.settle(b.tabId, b.paymentPayload);
+      const redeem = async (id: string, paymentPayload: unknown) => {
+        const r = await svc.settle(id, paymentPayload);
         return send(r.success ? 200 : r.errorReason === 'settlement_pending' || r.errorReason === 'held_for_review' ? 202 : 402, r);
+      };
+      if (m === 'POST' && tabId && parts[2] === 'settle' && parts.length === 3) return redeem(tabId, (await body(req))?.paymentPayload);
+      if (m === 'POST' && (url.pathname === '/verify' || url.pathname === '/settle')) {
+        const b = await body(req);
+        if (url.pathname === '/settle' && typeof b?.tabId === 'string') {
+          if (!/^[0-9a-f]{32}$/.test(b.tabId)) throw new TabError(400, 'bad_request', 'tab id must be 32 lowercase hex chars');
+          return redeem(b.tabId, b.paymentPayload);
+        }
+        // x402 facilitator shape: { paymentPayload: { x402Version, accepted, payload: <voucher> }, paymentRequirements }
+        const pp = b?.paymentPayload, pr = b?.paymentRequirements;
+        if (url.pathname === '/settle' && !pp && !pr) throw new TabError(400, 'bad_request', 'tabId is required');
+        const scheme = pp?.accepted?.scheme ?? pp?.scheme ?? pr?.scheme;
+        if (scheme !== undefined && scheme !== 'batch-settlement') throw new TabError(400, 'unsupported_scheme', `this facilitator takes batch-settlement vouchers, not ${scheme}`);
+        const id = pr?.extra?.tabId ?? pp?.payload?.voucher?.tabId;
+        asSeller(req, id);
+        const price = pr?.amount;
+        if (pp?.accepted?.amount !== undefined && String(pp.accepted.amount) !== String(price)) {
+          throw new TabError(400, 'dynamic_pricing_unsupported', 'the charged amount must equal the amount the voucher paid for (accepted.amount)');
+        }
+        if (url.pathname === '/settle' && (b?.cancel === true || pp?.payload?.cancel === true)) {
+          // x402 cancel: the call failed after /verify; release the reservation, charge nothing.
+          const voucher = pp?.payload?.voucher ? { voucher: pp.payload.voucher, signature: pp.payload.signature } : pp?.payload;
+          const rel = await svc.release({ tabId: id, voucher });
+          return send(200, { success: true, cancelled: true, released: rel.released, transaction: '', network: undefined });
+        }
+        const store = url.pathname === '/settle';
+        const r = await svc.verify({ tabId: id, price, voucher: pp?.payload }, { store });
+        if (!store) return send(r.isValid ? 200 : 402, r);
+        // x402 SettlementResponse: `transaction` carries the commitment identifier for batch-settlement.
+        if (r.isValid) return send(200, { success: true, transaction: r.commitment, network: r.tab.network, payer: r.payer, applied: r.applied, tab: r.tab });
+        return send(402, { success: false, errorReason: r.invalidReason, errorMessage: r.invalidMessage, transaction: '', network: r.tab?.network, payer: r.payer, tab: r.tab });
       }
       throw new TabError(404, 'not_found', `${m} ${url.pathname} is not a route; see GET /supported`);
     } catch (e) {
