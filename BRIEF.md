@@ -57,6 +57,7 @@ Credit scoring, interest, collections, mainnet funds, privacy-preserving amounts
 | 19–22 Nov | Decide when vouchers go on chain (D-024). Walking skeleton: one voucher verified and one tab settled through the running facilitator. Submit Checkpoint 1. |
 | 23–29 Nov | ✅ 22 Nov: facilitator calls the contract, durable state (D-022, D-024). ✅ 25 Nov (offline, not yet on testnet): eligibility wired to the registry; agent token id on the ledger (D-026); ineligible-agent refusals; push channel (D-022); seller keys (D-029); nonce check (D-030); rollover; late payment; agent client; verifiable build. **Left: run it on testnet (D-032) before the 29 Nov kill check.** |
 | 30 Nov–5 Dec | ✅ 27 Nov (offline): demo seller and agent with an end-to-end test, spec draft, failure tests; genchi over HTTPS (`docs/genchi-2026-11-27.md`). Left: testnet run (D-032), then the demo on testnet. |
+| 29 Nov | ✅ Read-only explorer deployed (https://tab-explorer-iota.vercel.app); our registry read verified live through it; `openTab` checks the registry on chain (D-031); remaining P2 debt closed. Left: testnet run of the write path (D-032), D-013 on 1 Dec. |
 | 6–9 Dec | Video, write-up, submission. Feature freeze 6 Dec. |
 
 ## Kill criteria

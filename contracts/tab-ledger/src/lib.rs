@@ -16,12 +16,13 @@
 //! as delinquent. The contract checks the clock and the amounts itself, so a facilitator cannot
 //! mark an agent early or for a debt the agent never signed. A delinquent tab takes no new vouchers.
 //!
-//! Agent identity (D-026): every tab names the agent's token id in the CIS-8004 Agent Registry
-//! this ledger was created for, and the owner account whose identity backs the tab. The facilitator
-//! checks both against the registry before `openTab`; the contract stores them, puts them in its
-//! events and keeps a per-agent record (`viewAgent`), so any seller can look up an agent's
-//! delinquencies by its registry token id. Anyone can check the binding: `agentOf(token)` on the
-//! registry must name the same owner.
+//! Agent identity (D-026, D-031): every tab names the agent's token id in the CIS-8004 Agent
+//! Registry this ledger was created for, and the owner account whose identity backs the tab.
+//! `openTab` calls the registry's `agentOf` itself and refuses unless the token is Active, its owner
+//! is the stated owner, and the agent account is that owner or the token's agent wallet. So the
+//! binding on the ledger is enforced by the chain, not just attested by the facilitator. The
+//! contract stores token and owner, puts them in its events and keeps a per-agent record
+//! (`viewAgent`), so any seller can look up an agent's delinquencies by its registry token id.
 //!
 //! Settlements are recorded by the owner. A contract cannot see account transfers, so the record
 //! is the owner's attestation plus the transfer hash; it is bounded by the voucher total recorded
@@ -155,6 +156,16 @@ pub enum Error {
     NothingOutstanding,
     /// The tab is already marked delinquent.
     AlreadyDelinquent,
+    /// The registry has no agent with this token id (D-031).
+    AgentNotRegistered,
+    /// The registry marks the agent Revoked.
+    AgentRevoked,
+    /// The owner in the request is not the token's owner in the registry.
+    OwnerMismatch,
+    /// The agent account is neither the token's owner nor its agent wallet.
+    AgentNotBound,
+    /// The registry could not be called, or answered in a shape this contract does not read.
+    RegistryUnreadable,
 }
 
 impl From<LogError> for Error {
@@ -232,6 +243,110 @@ fn asset_ok(s: &str) -> bool {
 }
 
 fn now_seconds(ctx: &ReceiveContext) -> u64 { ctx.metadata().block_time().millis / 1000 }
+
+// ---------- reading the registry (D-031) ----------
+// Layout of `agentOf`'s return value, from the schema embedded in the testnet CIS-8004 module
+// (read live 29 Nov 2026, facilitator/test/fixtures.registry-live.testnet.json):
+//   Option<{ token_id: ByteList(u8 len), owner_account, agent_uri: Option<String>,
+//            metadata_hash: Option<[u8; 32]>, external_reference: Option<ExternalReference>,
+//            agent_wallet: Option<AccountAddress>, status: Active | Revoked, ... }>
+// Only the prefix up to `status` is read; later fields are ignored.
+
+/// A CIS-2 token id as the registry serializes it: u8 length, then the bytes.
+struct TokenIdBytes;
+impl Deserial for TokenIdBytes {
+    fn deserial<R: Read>(source: &mut R) -> ParseResult<Self> {
+        let len: u8 = source.get()?;
+        for _ in 0..len {
+            let _: u8 = source.get()?;
+        }
+        Ok(TokenIdBytes)
+    }
+}
+
+#[derive(Deserial)]
+#[allow(dead_code)]
+struct Cis8Ref {
+    namespace: String,
+    key_type: String,
+    public_key: Vec<u8>,
+}
+
+#[derive(Deserial)]
+#[allow(dead_code)]
+enum ExternalKind {
+    Cis8(Cis8Ref),
+}
+
+#[derive(Deserial)]
+#[allow(dead_code)]
+struct ExternalReference {
+    contract_address: ContractAddress,
+    kind: ExternalKind,
+}
+
+#[derive(Deserial, PartialEq, Eq, Debug, Clone, Copy)]
+pub enum AgentStatus {
+    Active,
+    Revoked,
+}
+
+#[derive(Deserial)]
+#[allow(dead_code)]
+struct AgentViewPrefix {
+    token_id: TokenIdBytes,
+    owner_account: AccountAddress,
+    agent_uri: Option<String>,
+    metadata_hash: Option<[u8; 32]>,
+    external_reference: Option<ExternalReference>,
+    agent_wallet: Option<AccountAddress>,
+    status: AgentStatus,
+}
+
+/// What `openTab` needs from the registry's answer.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct AgentFacts {
+    pub owner: AccountAddress,
+    pub agent_wallet: Option<AccountAddress>,
+    pub status: AgentStatus,
+}
+
+/// Parse `agentOf`'s return bytes. `None` means the registry has no such agent.
+pub fn parse_agent_of<R: Read>(source: &mut R) -> Result<Option<AgentFacts>, Error> {
+    let tag: u8 = source.get().map_err(|_| Error::RegistryUnreadable)?;
+    match tag {
+        0 => Ok(None),
+        1 => {
+            let v: AgentViewPrefix = source.get().map_err(|_| Error::RegistryUnreadable)?;
+            Ok(Some(AgentFacts { owner: v.owner_account, agent_wallet: v.agent_wallet, status: v.status }))
+        }
+        _ => Err(Error::RegistryUnreadable),
+    }
+}
+
+/// The CIS-2 token id parameter of `agentOf` for a TokenIdU64: u8 length 8, then the u64 little-endian.
+struct TokenParam(u64);
+impl Serial for TokenParam {
+    fn serial<W: Write>(&self, out: &mut W) -> Result<(), W::Err> {
+        8u8.serial(out)?;
+        out.write_all(&self.0.to_le_bytes())
+    }
+}
+
+/// The registry's checks for a tab: the token exists and is Active, its owner is `owner`, and
+/// `agent` is that owner or the token's agent wallet.
+fn check_registry(host: &Host<State>, token: u64, agent: AccountAddress, owner: AccountAddress) -> Result<(), Error> {
+    let registry = host.state().registry;
+    let answer = host
+        .invoke_contract_read_only(&registry, &TokenParam(token), EntrypointName::new_unchecked("agentOf"), Amount::zero())
+        .map_err(|_| Error::RegistryUnreadable)?;
+    let mut rv = answer.ok_or(Error::RegistryUnreadable)?;
+    let facts = parse_agent_of(&mut rv)?.ok_or(Error::AgentNotRegistered)?;
+    ensure!(facts.status == AgentStatus::Active, Error::AgentRevoked);
+    ensure!(facts.owner == owner, Error::OwnerMismatch);
+    ensure!(agent == facts.owner || facts.agent_wallet == Some(agent), Error::AgentNotBound);
+    Ok(())
+}
 
 fn push_decimal(out: &mut Vec<u8>, mut n: u64) {
     let mut digits = [0u8; 20];
@@ -359,6 +474,7 @@ fn open_tab(ctx: &ReceiveContext, host: &mut Host<State>, logger: &mut Logger) -
     ensure!(asset_ok(&p.asset), Error::MalformedText);
     ensure!(p.due_at > now_seconds(ctx) && p.grace_seconds > 0, Error::BadTerms);
     ensure!(host.state().tabs.get(&p.tab_id).is_none(), Error::TabExists);
+    check_registry(host, p.agent_token, p.agent, p.owner)?;
     let tab = Tab {
         agent_token: p.agent_token,
         agent: p.agent,

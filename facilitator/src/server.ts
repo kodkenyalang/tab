@@ -8,6 +8,7 @@
 //   GET  /tabs/:id/settlement           what the agent must sign to settle (x402 exact requirements)
 //   POST /tabs/:id/record               put the latest voucher on the ledger now (seller only)
 //   POST /tabs/:id/settle               redeem: submit the agent-signed transfer for the tab, wait for finality
+//   POST /tabs/:id/resolve              operator: resolve a held tab with a transaction checked on chain (D-033)
 //   POST /verify                        x402: check one voucher for one call, store nothing (seller only)
 //   POST /settle                        x402: store the voucher after the call was served; returns the
 //                                       commitment id "<ledger>/<tab>/<seq>" as `transaction` (seller only).
@@ -45,8 +46,12 @@ export type SellerKey = { name: string; payTo: string; keySha256: string };
 
 export type ServerOptions = {
   log?: (line: string) => void;
-  /** null or absent: open mode (loopback only). */
-  sellers?: SellerKey[] | null;
+  /** null or absent: open mode (loopback only). A function is read on every request, so keys can be reloaded (D-034). */
+  sellers?: SellerKey[] | null | (() => SellerKey[] | null);
+  /** SHA-256 of the operator key for POST /tabs/:id/resolve. Absent: the route is off (D-033). */
+  adminKeySha256?: string | null;
+  /** Durable rate limiting (TabStore.rateTake). Absent: in memory. */
+  rateStore?: { rateTake(key: string, now: number, max: number, windowMs: number): number } | null;
   /** Requests to POST /tabs allowed per rolling hour. */
   opensPerAgentPerHour?: number;
   opensPerClientPerHour?: number;
@@ -102,13 +107,30 @@ async function body(req: http.IncomingMessage): Promise<any> {
 export function createServer(svc: TabService, supported: SupportedInfo, opts: ServerOptions | ((line: string) => void) = {}): http.Server {
   const o: ServerOptions = typeof opts === 'function' ? { log: opts } : opts;
   const log = o.log ?? (() => {});
-  const byKey = o.sellers ? new Map(o.sellers.map((s) => [s.keySha256, s])) : null;
-  const payTos = o.sellers ? new Set(o.sellers.map((s) => s.payTo)) : null;
-  const perAgent = new RateLimiter(o.opensPerAgentPerHour ?? 20, o.now);
-  const perClient = new RateLimiter(o.opensPerClientPerHour ?? 120, o.now);
+  let cachedFrom: SellerKey[] | null | undefined;
+  let byKey: Map<string, SellerKey> | null = null, payTos: Set<string> | null = null;
+  const sellersNow = () => {
+    const list = typeof o.sellers === 'function' ? o.sellers() : o.sellers ?? null;
+    if (list !== cachedFrom) {
+      cachedFrom = list;
+      byKey = list ? new Map(list.map((s) => [s.keySha256, s])) : null;
+      payTos = list ? new Set(list.map((s) => s.payTo)) : null;
+    }
+  };
+  const now = o.now ?? Date.now;
+  const agentMax = o.opensPerAgentPerHour ?? 20, clientMax = o.opensPerClientPerHour ?? 120;
+  const perAgentMem = new RateLimiter(agentMax, o.now), perClientMem = new RateLimiter(clientMax, o.now);
+  const take = (kind: 'agent' | 'client', key: string) =>
+    o.rateStore ? o.rateStore.rateTake(`${kind}:${key}`, now(), kind === 'agent' ? agentMax : clientMax, 3600_000) : (kind === 'agent' ? perAgentMem : perClientMem).take(key);
+  const asAdmin = (req: http.IncomingMessage) => {
+    if (!o.adminKeySha256) throw new TabError(404, 'not_found', 'the operator route is off (set TAB_ADMIN_KEY_SHA256)');
+    const m = /^Bearer (\S{16,256})$/.exec(req.headers.authorization ?? '');
+    if (!m || sha256hex(m[1]) !== o.adminKeySha256) throw new TabError(401, 'unauthorized', 'the operator key is required');
+  };
 
   /** Seller check for a tab-scoped seller route. No-op in open mode. */
   const asSeller = (req: http.IncomingMessage, tabId: unknown) => {
+    sellersNow();
     if (!byKey) return;
     const m = /^Bearer (\S{16,256})$/.exec(req.headers.authorization ?? '');
     const seller = m ? byKey.get(sha256hex(m[1])) : undefined;
@@ -134,7 +156,8 @@ export function createServer(svc: TabService, supported: SupportedInfo, opts: Se
       if (m === 'GET' && url.pathname === '/supported') return send(200, supported);
       if (m === 'POST' && url.pathname === '/tabs') {
         const b = await body(req);
-        const wait = Math.max(perClient.take(req.socket.remoteAddress ?? '?'), typeof b?.agent === 'string' ? perAgent.take(b.agent) : 0);
+        const wait = Math.max(take('client', req.socket.remoteAddress ?? '?'), typeof b?.agent === 'string' ? take('agent', b.agent) : 0);
+        sellersNow();
         if (wait > 0) return send(429, { error: 'rate_limited', message: `too many tab opens; retry in ${wait} s`, retryAfterSeconds: wait }, { 'retry-after': String(wait) });
         if (payTos && !payTos.has(b?.payTo)) throw new TabError(403, 'unknown_seller', 'payTo is not a seller of this facilitator');
         const r = await svc.open(b);
@@ -152,6 +175,10 @@ export function createServer(svc: TabService, supported: SupportedInfo, opts: Se
         return send(r.success ? 200 : r.errorReason === 'settlement_pending' || r.errorReason === 'held_for_review' ? 202 : 402, r);
       };
       if (m === 'POST' && tabId && parts[2] === 'settle' && parts.length === 3) return redeem(tabId, (await body(req))?.paymentPayload);
+      if (m === 'POST' && tabId && parts[2] === 'resolve' && parts.length === 3) {
+        asAdmin(req);
+        return send(200, await svc.resolveHeld(tabId, await body(req)));
+      }
       if (m === 'POST' && (url.pathname === '/verify' || url.pathname === '/settle')) {
         const b = await body(req);
         if (url.pathname === '/settle' && typeof b?.tabId === 'string') {

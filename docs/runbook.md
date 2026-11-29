@@ -18,20 +18,30 @@ At startup the facilitator reads `viewLedger` and stops unless the ledger is a t
 ```bash
 node src/main.ts --hash-key "$(openssl rand -hex 24)"
 ```
-Give the seller the key itself, and put the printed hash in the file. Without `TAB_SELLER_KEYS` the facilitator refuses to bind anything but 127.0.0.1.
+Give the seller the key itself, and put the printed hash in the file. Without `TAB_SELLER_KEYS` the facilitator refuses to bind anything but 127.0.0.1. The file is re-read within 10 s of a change, so keys rotate without a restart; a malformed file is logged and the old keys stay (D-034). Rate limits are kept in the database and survive restarts.
+
+### TLS
+The facilitator speaks HTTP. In front of it, terminate TLS at a reverse proxy on the same host, for example Caddy: `tab.example.org { reverse_proxy 127.0.0.1:4020 }`, and keep `TAB_HOST=127.0.0.1`. A non-loopback `TAB_HOST` still needs `TAB_SELLER_KEYS`.
+
+### Assets
+`TAB_ASSETS=CCD` by default. A euro-pegged token can be added as `TAB_ASSETS=CCD,EURQ:eur:6` (D-023); its minimum settlement is priced from the chain's euro rate and 800 energy.
 
 ## How a seller calls the facilitator (x402, 27 Nov)
-Per paid request: `POST /verify` before serving (checks, reserves the voucher for 120 s), then `POST /settle` after serving (stores it; `transaction` is the commitment id), or `POST /settle` with `cancel: true` if the request failed. Redemption is `POST /tabs/:id/settle`. `demo/seller/src/tabSeller.ts` does all of this. Reservations live in memory: after a restart, requests that were in flight are not protected against sharing a price (D-036).
+Per paid request: `POST /verify` before serving (checks, reserves the voucher for 120 s), then `POST /settle` after serving (stores it; `transaction` is the commitment id), or `POST /settle` with `cancel: true` if the request failed. Redemption is `POST /tabs/:id/settle`. `demo/seller/src/tabSeller.ts` does all of this. Reservations are stored in the database and survive a restart (D-036).
 
 ## Tab states that need a person
 
 ### `held`: a settlement was not found by its hash, but the agent's nonce moved (D-030)
-The facilitator wrote a transaction hash before sending the agent's transfer. After the transfer's expiry the node still did not know that hash, but the agent account's next nonce was past the transfer's nonce. So some transaction with that nonce was finalized, very likely ours under a hash we computed wrongly (as on 21 Nov). Reopening the tab could ask the agent to pay twice, so it is held.
+The facilitator wrote a transaction hash before sending the agent's transfer. After the transfer's expiry the node still did not know that hash, but the agent account's next nonce was past the transfer's nonce: some transaction with that nonce was finalized. Reopening the tab could ask the agent to pay twice, so it is held.
 
-To resolve:
-1. `GET /tabs/:id/events`: the `settlement_submitting` event has `txHash` and `txNonce`; `held_for_review` has the agent's next nonce.
-2. On CCDScan, open the agent account and find the transaction with that nonce.
-3. If it is a transfer of the settlement amount to the tab's `payTo`, the tab is paid. Record it (a manual step for now: set the record's status to `settled` and `settled` to the amount in SQLite, and add a `settled` event with the real hash). If it is anything else, the transfer was never sent: set the status back to `open`.
+To resolve (D-033):
+1. `GET /tabs/:id/events`: `settlement_submitting` has `txHash` and `txNonce`; `held_for_review` has the agent's next nonce.
+2. On CCDScan, open the agent account and find its transaction with that nonce.
+3. Tell the facilitator what you found. It checks it on chain before changing anything:
+   ```bash
+   curl -X POST http://127.0.0.1:4020/tabs/<id>/resolve -H "authorization: Bearer $TAB_ADMIN_KEY" -d '{"outcome":"paid","txHash":"<hash>"}'
+   ```
+   `paid` is accepted only if the hash is a finalized transfer from the agent to the tab's seller of exactly the settlement amount; the tab is settled with that hash. `not_sent` is accepted only if the hash is the agent's finalized transaction and is not such a transfer; the tab reopens. The route is off unless `TAB_ADMIN_KEY_SHA256` is set (`node src/main.ts --hash-key <key>`).
 4. Write what happened in `docs/`.
 
 ### `recording`: a late payment is finalized, the ledger record is not yet written

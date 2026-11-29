@@ -13,6 +13,44 @@ import { atomic, ceilDiv, type Atomic, type Ratio } from './amount.ts';
 /** Energy of one sponsored simple CCD transfer with a single-key sender and a single-key sponsor. */
 export const SPONSORED_CCD_TRANSFER_ENERGY = 635n;
 
+/**
+ * Energy of one sponsored PLT transfer, upper bound (D-023). Measured on testnet 29 Nov 2026 through
+ * CCDScan: six sponsored single-transfer token updates cost 783 energy, one 787; unsponsored ones
+ * 649-653 (docs/genchi-2026-11-29.md). Rounded up to 800 so the minimum is never under-quoted.
+ */
+export const SPONSORED_PLT_TRANSFER_ENERGY = 800n;
+
+/**
+ * How an asset's fee is priced. The sponsor pays the fee in CCD; the debt is in the asset. The chain
+ * publishes CCD per euro and euro per energy, so a minimum can be computed for CCD and for a token
+ * pegged to the euro (its atomic unit is 10^-decimals EUR). Other pegs would need an outside price.
+ */
+export type AssetQuoting = { kind: 'ccd' } | { kind: 'eur-pegged'; decimals: number };
+
+/** quoteFee for any supported asset. For a euro-pegged token, `fee` and `minSettle` are in its atomic units. */
+export function quoteFeeForAsset(rates: FeeRates, q: AssetQuoting, policy: SettlementPolicy = DEFAULT_SETTLEMENT_POLICY): FeeQuote {
+  if (q.kind === 'ccd') return quoteFee(rates, policy);
+  assertRatio(rates.euroPerEnergy, 'euroPerEnergy');
+  if (!Number.isInteger(q.decimals) || q.decimals < 0 || q.decimals > 18) throw new Error('decimals must be 0..18');
+  const energy = policy.energy === SPONSORED_CCD_TRANSFER_ENERGY ? SPONSORED_PLT_TRANSFER_ENERGY : policy.energy;
+  const fee = ceilDiv(energy * rates.euroPerEnergy.numerator * 10n ** BigInt(q.decimals), rates.euroPerEnergy.denominator);
+  return { fee: atomic(fee), minSettle: atomic(ceilDiv(fee * 10000n, policy.maxFeeBps)), energy, maxFeeBps: policy.maxFeeBps };
+}
+
+/** Parse "CCD,EURQ:eur:6" (TAB_ASSETS) into quoting rules. Asset ids: 1-16 letters or digits (the voucher format). */
+export function parseAssets(spec: string): Record<string, AssetQuoting> {
+  const out: Record<string, AssetQuoting> = {};
+  for (const part of spec.split(',').map((x) => x.trim()).filter(Boolean)) {
+    const [id, kind, dec] = part.split(':');
+    if (!/^[A-Za-z0-9]{1,16}$/.test(id)) throw new Error(`asset ${JSON.stringify(id)}: 1-16 letters or digits`);
+    if (id === 'CCD') { if (kind) throw new Error('CCD takes no peg'); out.CCD = { kind: 'ccd' }; continue; }
+    if (kind !== 'eur' || !/^\d{1,2}$/.test(dec ?? '')) throw new Error(`asset ${id}: write ${id}:eur:<decimals>; only euro-pegged tokens can be priced from chain parameters`);
+    out[id] = { kind: 'eur-pegged', decimals: Number(dec) };
+  }
+  if (!Object.keys(out).length) throw new Error('no assets');
+  return out;
+}
+
 export type FeeRates = { euroPerEnergy: Ratio; microCcdPerEuro: Ratio };
 
 export type SettlementPolicy = {

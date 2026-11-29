@@ -12,7 +12,10 @@ cd "$(dirname "$0")"
 OUT=concordium-out/module.wasm.v1
 case "${1:-}" in
   build) cmd=(cargo concordium build --out "$OUT") ;;
-  test)  cmd=(cargo concordium test --out "$OUT") ;;
+  test)
+    # The tests deploy a stand-in CIS-8004 registry (../mock-registry) next to the ledger (D-031).
+    (cd ../mock-registry && cargo concordium build --out concordium-out/module.wasm.v1 >/dev/null)
+    cmd=(cargo concordium test --out "$OUT") ;;
   verifiable)
     # The build runs in the image's container with the host's rustc version. 1.85.1 is the toolchain
     # inside concordium/verifiable-sc-wasm32v1:1. Needs: rustup toolchain install 1.85.1 --target wasm32v1-none

@@ -2,7 +2,7 @@
 import { ConcordiumGRPCNodeClient, credentials } from '@concordium/web-sdk/nodejs';
 import { AccountAddress, TransactionHash } from '@concordium/web-sdk';
 import { TESTNET } from './networks.ts';
-import { quoteFee, type FeeQuote, type FeeRates } from './settlement.ts';
+import { quoteFeeForAsset, type AssetQuoting, type FeeQuote, type FeeRates } from './settlement.ts';
 import type { AccountKeys } from './voucher.ts';
 import { checkOwner, ownerFactsFromAccountInfo, type EligibilityPolicy, type Verdict } from './eligibility.ts';
 
@@ -11,6 +11,9 @@ export function testnetClient(timeoutMs = 20000): ConcordiumGRPCNodeClient {
 }
 
 export type LiveVerdict = Verdict & { error?: string };
+
+/** What resolving a held tab needs to know about a finalized transaction. */
+export type TxFacts = { failed: boolean; sender: string | null; transfer: { to: string; amount: bigint } | null };
 
 export async function checkOwnerOnChain(
   client: ConcordiumGRPCNodeClient,
@@ -52,10 +55,12 @@ export class GrpcChainReader {
   private readonly client: ConcordiumGRPCNodeClient;
   private readonly allowedIdps: readonly number[];
   private readonly keyTtlMs: number;
-  constructor(client: ConcordiumGRPCNodeClient, allowedIdps: readonly number[], keyTtlMs = 60_000) {
+  private readonly assets: Record<string, AssetQuoting>;
+  constructor(client: ConcordiumGRPCNodeClient, allowedIdps: readonly number[], keyTtlMs = 60_000, assets: Record<string, AssetQuoting> = { CCD: { kind: 'ccd' } }) {
     this.client = client;
     this.allowedIdps = allowedIdps;
     this.keyTtlMs = keyTtlMs;
+    this.assets = assets;
   }
 
   ownerVerdict(owner: string, settleBy: Date, now: Date): Promise<LiveVerdict> {
@@ -70,8 +75,11 @@ export class GrpcChainReader {
     return keys;
   }
 
-  async feeQuote(): Promise<FeeQuote> {
-    return quoteFee(await fetchFeeRates(this.client));
+  /** The fee and minimum settlement for `asset` (default CCD), from live chain parameters (D-023). */
+  async feeQuote(asset = 'CCD'): Promise<FeeQuote> {
+    const q = this.assets[asset];
+    if (!q) throw new Error(`no fee rule for asset ${asset}`);
+    return quoteFeeForAsset(await fetchFeeRates(this.client), q);
   }
 
   /**
@@ -84,6 +92,26 @@ export class GrpcChainReader {
     const n = Number(r?.nonce?.value ?? r?.nonce);
     if (!Number.isSafeInteger(n) || n < 1) throw new Error('unexpected nonce shape');
     return n;
+  }
+
+  /**
+   * A finalized transaction's sender, and for a CCD transfer its recipient and amount (D-033).
+   * null if the node does not know the hash or it is not finalized yet.
+   */
+  async transaction(txHash: string): Promise<TxFacts | null> {
+    let st: any;
+    try { st = await this.client.getBlockItemStatus(TransactionHash.fromHexString(txHash)); } catch (e) {
+      if (/not.?found/i.test(String((e as any)?.code ?? '') + String((e as Error).message))) return null;
+      throw e;
+    }
+    if (st.status !== 'finalized') return null;
+    const sm = st.outcome?.summary;
+    const t = sm?.transfer;
+    return {
+      failed: sm?.transactionType === 'failed',
+      sender: sm?.sender ? AccountAddress.toBase58(sm.sender) : null,
+      transfer: t && (sm.transactionType === 'transfer' || sm.transactionType === 'transferWithMemo') ? { to: AccountAddress.toBase58(t.to), amount: BigInt(t.amount.microCcdAmount) } : null,
+    };
   }
 
   /** 'absent' means the node does not know the hash (never sent, or not yet seen). */

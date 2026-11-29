@@ -104,7 +104,9 @@ test('ledger address parses only canonical "<index>,<subindex>"', () => {
 });
 
 test('error names match the contract enum order', () => {
-  assert.equal(LEDGER_ERRORS.length, 18);
+  assert.equal(LEDGER_ERRORS.length, 23);
+  assert.equal(LEDGER_ERRORS[18], 'AgentNotRegistered');
+  assert.equal(LEDGER_ERRORS[22], 'RegistryUnreadable');
   assert.equal(LEDGER_ERRORS[1], 'Unauthorized');
   assert.equal(LEDGER_ERRORS[15], 'GraceNotOver');
 });
@@ -120,4 +122,34 @@ test('encoders and decoders match the bytes the contract itself produces (fixtur
   assert.deepEqual([t.agentToken, t.agent, t.owner, t.payTo, t.limit, t.seq, t.cumulativeAmount, t.settledAmount, t.delinquent], [42n, agent, owner, payTo, 5000n, 3n, 2500n, 1000n, { kind: 'unresponsive', at: 1_800_000_100n, outstanding: 1500n }]);
   assert.deepEqual(decodeViewAgent(Buffer.from(enc.viewAgent, 'hex')), { tabsOpened: 3n, delinquencies: 1n, delinquentOutstanding: 1500n, lastDelinquentTab: TAB });
   assert.deepEqual(decodeViewLedger(Buffer.from(enc.viewLedger, 'hex')), { owner, network: net, registry: '12802,0' });
+});
+
+// Genchi 29 Nov: the 15 events ledger 13057,0 (0.1.0) logged on testnet, as CCDScan returns them.
+import { decodeLedgerEvent, decodeViewTabV1 } from '../src/ledger.ts';
+const real = JSON.parse(fs.readFileSync(new URL('./fixtures.ledger-events.testnet.json', import.meta.url), 'utf8'));
+test('events: every real 0.1.0 event from testnet decodes, with the type its entrypoint logs', () => {
+  const want: Record<string, string> = { openTab: 'TabOpened', recordVoucher: 'VoucherRecorded', recordSettlement: 'SettlementRecorded', markDelinquent: 'AgentDelinquent' };
+  for (const e of real.events) {
+    const d = decodeLedgerEvent(Buffer.from(e.hex, 'hex'), '0.1.0');
+    assert.equal(d.type, want[e.entrypoint], e.tx);
+    if (d.type === 'TabOpened') assert.deepEqual([d.agent, d.payTo], [fx.agent, fx.seller], 'opened for the testnet agent and seller');
+  }
+  // The 22 Nov delinquency (tx 4ac96f39…): tab B, 9,832,950 µCCD outstanding, unreachable (docs/genchi-2026-11-22-d024-skeleton.md).
+  const d22 = real.events.find((e: any) => e.tx.startsWith('4ac96f39'));
+  const d = decodeLedgerEvent(Buffer.from(d22.hex, 'hex'), '0.1.0');
+  assert.deepEqual([d.type, (d as any).kind, (d as any).outstanding], ['AgentDelinquent', 'unreachable', 9_832_950n]);
+  assert.throws(() => decodeLedgerEvent(Buffer.from(real.events[0].hex, 'hex'), '0.2.0'), /wrong ledger version/, 'wrong version is detected, not misread');
+});
+
+test('viewTab of a 0.1.0 ledger decodes without token and owner', () => {
+  const nums = [5000n, 3n, 2500n, 1_800_000_000n, 60n, 1000n].map((n) => u64(n));
+  const b = Buffer.concat([Buffer.from([1]), raw(fx.agent), raw(fx.seller), Buffer.from([3, 0, 0, 0]), Buffer.from('CCD'), ...nums, Buffer.from([0])]);
+  const t = decodeViewTabV1(b)!;
+  assert.deepEqual([t.agent, t.payTo, t.limit, t.seq, t.settledAmount, t.delinquent], [fx.agent, fx.seller, 5000n, 3n, 1000n, null]);
+});
+
+test('0.2.0 events decode from the bytes the contract itself produces (shared fixture with the Rust test)', () => {
+  const { agent, owner, payTo } = enc.accounts;
+  assert.deepEqual(decodeLedgerEvent(Buffer.from(enc.eventTabOpened, 'hex'), '0.2.0'), { type: 'TabOpened', tabId: TAB, agentToken: 42n, agent, owner, payTo, limit: 5000n });
+  assert.deepEqual(decodeLedgerEvent(Buffer.from(enc.eventAgentDelinquent, 'hex'), '0.2.0'), { type: 'AgentDelinquent', tabId: TAB, agentToken: 42n, agent, owner, kind: 'unresponsive', outstanding: 1500n });
 });

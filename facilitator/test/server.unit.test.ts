@@ -11,6 +11,7 @@ const svc = {
   open: async (b: any) => { calls.push(['open', b]); if (b.agent === 'x') throw new TabError(403, 'owner_not_eligible', 'no', { reasons: ['credential_expired'] }); return { created: true, tab: { tabId: TAB }, voucherTemplate: {} }; },
   get: (id: string) => ({ tabId: id, big: 10n }),
   payToOf: (id: string) => (id === TAB ? 'seller-a' : 'seller-b'),
+  resolveHeld: async (id: string, b: any) => { calls.push(['resolve', id, b]); return { tabId: id, status: 'settled' }; },
   events: () => [],
   settlementInfo: async () => ({ required: false, reason: 'nothing_due' }),
   recordLatest: async () => ({ txHash: null, seq: 0 }),
@@ -120,6 +121,43 @@ test('seller key file: malformed entries are refused at startup', () => {
   assert.throws(() => parseSellerKeys([{ name: 'a', payTo: 'x', keySha256: 'nothex' }]), /keySha256/);
   const k = sha256hex('k'.repeat(20));
   assert.throws(() => parseSellerKeys([{ name: 'a', payTo: 'x', keySha256: k }, { name: 'b', payTo: 'y', keySha256: k }]), /duplicate/);
+});
+
+test('D-033: the operator route needs the operator key, and is off without one', async () => {
+  assert.equal((await call('POST', `/tabs/${TAB}/resolve`, { outcome: 'paid', txHash: 'a'.repeat(64) })).status, 404, 'off by default');
+  const ADMIN = 'operator-key-0123456789abcdef';
+  const op = createServer(svc, {}, { adminKeySha256: sha256hex(ADMIN) });
+  await new Promise<void>((r) => op.listen(0, '127.0.0.1', r));
+  const u = `http://127.0.0.1:${(op.address() as AddressInfo).port}/tabs/${TAB}/resolve`;
+  const post = (key?: string) => fetch(u, { method: 'POST', headers: key ? { authorization: `Bearer ${key}` } : {}, body: JSON.stringify({ outcome: 'paid', txHash: 'a'.repeat(64) }) });
+  assert.equal((await post()).status, 401);
+  assert.equal((await post('wrong-operator-key-000000')).status, 401);
+  assert.equal((await post(ADMIN)).status, 200);
+  op.close();
+});
+
+test('D-034: seller keys are read per request, so a reloaded key file takes effect without a restart', async () => {
+  const K1 = 'first-seller-key-0123456789', K2 = 'second-seller-key-0123456789';
+  let keys = [{ name: 'a', payTo: 'seller-a', keySha256: sha256hex(K1) }];
+  const srv = createServer(svc, {}, { sellers: () => keys });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const u = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/verify`;
+  const post = (key: string) => fetch(u, { method: 'POST', headers: { authorization: `Bearer ${key}` }, body: JSON.stringify({ paymentPayload: { payload: {} }, paymentRequirements: { amount: '1', extra: { tabId: TAB } } }) }).then((r) => r.status);
+  assert.deepEqual([await post(K1), await post(K2)], [200, 401]);
+  keys = [{ name: 'a', payTo: 'seller-a', keySha256: sha256hex(K2) }]; // rotated
+  assert.deepEqual([await post(K1), await post(K2)], [401, 200]);
+  srv.close();
+});
+
+test('D-034: a durable rate store is used when given', async () => {
+  const hits: string[] = [];
+  const srv = createServer(svc, {}, { rateStore: { rateTake: (k) => (hits.push(k), hits.length > 1 ? 30 : 0) } });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const u = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/tabs`;
+  const r = await fetch(u, { method: 'POST', body: JSON.stringify({ agent: 'ag9', payTo: 'x' }) });
+  assert.equal(r.status, 429);
+  assert.deepEqual(hits.sort(), ['agent:ag9', 'client:127.0.0.1']);
+  srv.close();
 });
 
 test.after(() => { server.close(); locked.close(); });

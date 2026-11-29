@@ -4,7 +4,7 @@
 
 Built for the [Encode × Concordium Trusted Agents Hackathon](https://www.encodeclub.com/programmes/concordium-trusted-agents-hackathon) (build window opens 19 Nov 2026, submissions close 9 Dec 2026).
 
-> **Status (27 Nov 2026): built end to end; the 0.2.0 parts are not yet run on testnet.** Verified on testnet up to 22 Nov: the owner-identity check, vouchers, the `tab-ledger` contract (`13057,0`), and the facilitator as an HTTP service that settled a 300-voucher tab with one sponsored transfer, survived `kill -9` twice and recorded a delinquency by itself. Built since, tested offline: the Agent Registry check (its decoder pinned on 27 Nov to the schema embedded in the live registry module), ledger 0.2.0 with the agent's token id, explorer-readable events and a verifiable build, late payment, rollover, seller keys, the x402 verify/settle lifecycle with double-spend protection, the agent client, the demo seller and agent with an end-to-end test, and a draft binding spec. Left: the testnet run (D-032). Evidence: [`docs/genchi-2026-11-13-d001-d002.md`](docs/genchi-2026-11-13-d001-d002.md), [`docs/genchi-2026-11-14-d005-d015-d016.md`](docs/genchi-2026-11-14-d005-d015-d016.md), [`docs/genchi-2026-11-17-d020-d022.md`](docs/genchi-2026-11-17-d020-d022.md), [`docs/genchi-2026-11-22-d024-skeleton.md`](docs/genchi-2026-11-22-d024-skeleton.md), [`docs/genchi-2026-11-27.md`](docs/genchi-2026-11-27.md).
+> **Status (29 Nov 2026): built end to end; the read path verified live on testnet; the 0.2.0 write path not yet run.** Verified on testnet up to 22 Nov: the owner-identity check, vouchers, the `tab-ledger` contract (`13057,0`), and the facilitator as an HTTP service that settled a 300-voucher tab with one sponsored transfer, survived `kill -9` twice and recorded a delinquency by itself. 29 Nov, live through the deployed explorer: the Agent Registry check, our own code reading `agentOf` on testnet. Built and tested offline: ledger 0.2.0, whose `openTab` checks the registry on chain, with explorer-readable events and a verifiable build; late payment, rollover, seller keys, the x402 verify/settle lifecycle with double-spend protection, the agent client, the demo seller and agent, and a draft binding spec. **Explorer: https://tab-explorer-iota.vercel.app** (read-only, testnet). Left: the testnet run of everything that sends (D-032). Evidence: [`docs/genchi-2026-11-13-d001-d002.md`](docs/genchi-2026-11-13-d001-d002.md), [`docs/genchi-2026-11-14-d005-d015-d016.md`](docs/genchi-2026-11-14-d005-d015-d016.md), [`docs/genchi-2026-11-17-d020-d022.md`](docs/genchi-2026-11-17-d020-d022.md), [`docs/genchi-2026-11-22-d024-skeleton.md`](docs/genchi-2026-11-22-d024-skeleton.md), [`docs/genchi-2026-11-27.md`](docs/genchi-2026-11-27.md), [`docs/genchi-2026-11-29.md`](docs/genchi-2026-11-29.md).
 
 ---
 
@@ -301,7 +301,9 @@ Mainnet providers today: 0 (Identity Provider 0), 1 Notabene, 2 Digital Trust So
 | `tab-ledger` 0.1.0: on-chain voucher check, limit, settlement record, delinquency | **Verified on testnet** (`13057,0`, 17 Nov) |
 | Facilitator as an HTTP service with SQLite state, scheduler, crash recovery | **Verified on testnet** (22 Nov): 300 vouchers over HTTP, one settlement, two `kill -9`, a delinquency recorded by the scheduler |
 | `tab-ledger` 0.2.0: agent token id and owner per tab, per-agent record, `viewAgent`, `viewLedger`; verifiable build | **Built** (25 Nov). 18 contract tests; `verify-build` passes. Not deployed (D-032) |
-| Agent Registry check (`agentOf` straight from CIS-8004), revocation, `agent_delinquent` | **Built** (25 Nov). Decoder pinned to the live registry module's embedded schema and to live records (27 Nov, read through CCDScan); no raw invoke yet (D-032) |
+| Agent Registry check (`agentOf` straight from CIS-8004), revocation, `agent_delinquent` | **Verified live** (29 Nov, read only): our `GrpcRegistry`, run by the deployed explorer, decoded active, revoked, separate-wallet, no-wallet and unknown tokens correctly |
+| `openTab` checks the registry on chain (D-031) | **Built** (29 Nov). 20 contract tests, the parser on live registry bytes. Not deployed (D-032) |
+| Read-only explorer | **Deployed** (29 Nov): https://tab-explorer-iota.vercel.app, 3 tests |
 | x402 lifecycle: `/verify` checks, `/settle` stores and returns the commitment id, `cancel`; one voucher per request, no shared prices in flight | **Built** (27 Nov), unit and end-to-end tests |
 | Late payment after delinquency, rollover of a small debt, webhook, late contact, nonce check | **Built** (25 Nov), unit-tested |
 | Seller API keys, rate limits, owner exposure cap | **Built** (25 Nov), unit-tested |
@@ -348,6 +350,8 @@ tab/
 ├── packages/client/         agent side: TabClient, tabFetch
 ├── demo/                    seller (x402 resource server), agent, end-to-end test
 ├── spec/                    x402 batch-settlement binding draft for Concordium
+├── explorer/                read-only testnet explorer, deployed to Vercel
+├── contracts/mock-registry/ stand-in CIS-8004 registry for the contract tests
 ├── spikes/                  evidence scripts; never imported by product code
 └── docs/                    A3s, evidence, runbook, write-up limits
 ```
@@ -361,7 +365,7 @@ Needs Node 22.18 or newer (it runs TypeScript directly; there is no build step).
 ```bash
 cd facilitator
 npm install
-npm test          # 141 unit tests + 11 live tests against Concordium testnet
+npm test          # 157 unit tests + 11 live tests against Concordium testnet
 npm run test:unit # offline only
 
 cd ../packages/client
@@ -370,6 +374,9 @@ npm test          # 5 tests against a real facilitator on fakes
 
 cd ../../demo
 npm test          # 6 end-to-end tests: agent -> seller -> facilitator over HTTP
+
+cd ../../explorer
+npm install && npm test   # 3 tests of the explorer functions (CCDScan live)
 ```
 
 Live tests skip themselves if the testnet node is unreachable.
@@ -377,7 +384,7 @@ Live tests skip themselves if the testnet node is unreachable.
 The contract needs Rust and `cargo-concordium` 5.0.0. Install the release binary rather than building it (see "Contract toolchain" in [`AGENT.md`](AGENT.md)), then:
 
 ```bash
-contracts/tab-ledger/ledger.sh test        # 18 tests, about 2 min the first time
+contracts/tab-ledger/ledger.sh test        # 20 tests, about 2 min the first time
 contracts/tab-ledger/ledger.sh build       # concordium-out/module.wasm.v1
 contracts/tab-ledger/ledger.sh verifiable  # verifiable build in Docker, then verify-build
 ```
@@ -412,7 +419,7 @@ Dates are from the hackathon calendar. Gates and kill criteria are in [`BRIEF.md
 - **The recourse is not demoable.** The court-ordered disclosure is the core of why this only works on Concordium, but it cannot be shown live. The demo shows what is on chain: a delinquency under the agent's registry token that stops its credit until paid.
 - **Testnet identity is not real KYC.**
 - **The facilitator absorbs the fee** (up to 5% of each settlement), recorded as owed by the seller.
-- **Settlement records and the agent binding are attested, not proven.** A contract cannot see transfers, and the ledger stores the token and owner the facilitator checked.
+- **Settlement records are attested, not proven.** A contract cannot see transfers. The agent binding is enforced: since 0.2.0, `openTab` asks the registry itself (D-031).
 - **Exposure is per facilitator.** Defaults are shared across sellers on one ledger; live credit is not.
 - **No audit.** Nothing here should hold real funds.
 
@@ -436,6 +443,8 @@ The write-up text for each is in [`docs/limitations.md`](docs/limitations.md); o
 | [`docs/a3-eligibility.md`](docs/a3-eligibility.md) | Who gets a tab: registry, ledger record, exposure, owner identity |
 | [`docs/genchi-2026-11-22-d024-skeleton.md`](docs/genchi-2026-11-22-d024-skeleton.md) | On-chain evidence: the facilitator as a service, crash recovery, the SDK hash bug |
 | [`docs/limitations.md`](docs/limitations.md) | Known limits, written for the submission |
+| [`docs/genchi-2026-11-29.md`](docs/genchi-2026-11-29.md) | Our own read code, live on testnet through the explorer; the registry's byte layout; PLT energy |
+| [`explorer/README.md`](explorer/README.md) | The deployed explorer and its API |
 | [`docs/genchi-2026-11-27.md`](docs/genchi-2026-11-27.md) | Every layer checked on 27 Nov: registry schema, live registry, our ledger on the explorer, SDK versions, spec text, disclosure docs |
 | [`spec/scheme_batch_settlement_concordium.md`](spec/scheme_batch_settlement_concordium.md) | Draft x402 binding: batch-settlement on Concordium |
 | [`demo/README.md`](demo/README.md) | The demo seller and agent |

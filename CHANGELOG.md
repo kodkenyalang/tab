@@ -6,6 +6,26 @@ Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Security**. Include 
 
 ## [Unreleased]
 
+### 29 Nov 2026: explorer on Vercel, the chain checks the registry, remaining debt
+#### Added
+- **`explorer/`, deployed to Vercel: https://tab-explorer-iota.vercel.app.** Read-only, testnet, no keys. Functions bundle the facilitator's own modules: `/api/status`, `/api/ledger` (every tab on a ledger rebuilt from its events), `/api/tab` (`viewTab`), `/api/agent` (the registry check, live; `raw=1` adds the contract's bytes), `/api/registry-schema`. 3 tests (CCDScan live). Vercel reaches the node over gRPC, which made it the instrument for `docs/genchi-2026-11-29.md`.
+- **D-031: `openTab` checks the registry on chain.** `tab-ledger` reads `agentOf` itself and refuses an unknown, revoked, re-owned or unbound agent (5 new errors). Layout from the registry module's embedded schema read live; parser tested on the live bytes. `contracts/mock-registry`: a stand-in CIS-8004 for the local test chain. 20 contract tests. Verifiable release `d70ddca7c39474baabd3d6467afe2376dc152281cc85f6d83d17249fb8cafeb7` (supersedes `9d8007a6…`).
+- **D-033:** `POST /tabs/:id/resolve`, operator only (`TAB_ADMIN_KEY_SHA256`): resolves a held tab with a transaction checked on chain (`ChainReader.transaction`).
+- **D-023:** `SPONSORED_PLT_TRANSFER_ENERGY = 800` (measured 783–787 on testnet), euro-pegged tokens priced from chain parameters, `TAB_ASSETS=CCD,EURQ:eur:6`.
+- `decodeLedgerEvent` (0.1.0 and 0.2.0) and `decodeViewTabV1`, pinned to the 15 real events of ledger `13057,0` and to the contract's own 0.2.0 bytes.
+- Tests: release error names equal the contract's error enum; product code never imports `spikes/` and every spike parses (D-019); live `agentOf` bytes through the production decode path.
+
+#### Changed
+- **D-036:** voucher reservations persist in SQLite (`inflight`), surviving restarts.
+- **D-034:** rate limits persist in SQLite (`hits`); seller keys reload when the key file changes.
+- Ledger client: execution energy 60,000 (the `openTab` registry call); 23 error names.
+- `ChainReader.feeQuote(asset)`.
+
+#### Verified live (read only, through the deployed explorer)
+- `GrpcRegistry` on testnet for active, revoked, separate-wallet, no-wallet and unknown tokens: every answer matched the registry service. D-032's read half.
+
+Tests: facilitator 157 unit (was 141), contract 20 (was 18), client 5, demo 6, explorer 3.
+
 ### 27 Nov 2026: genchi genbutsu, demo, binding draft
 Genchi over HTTPS (this session had no gRPC): CCDScan GraphQL, the hosted registry service and indexer, wallet-proxy, npm tarballs, the x402 spec repo and Concordium's docs. Record: `docs/genchi-2026-11-27.md`.
 
@@ -36,7 +56,7 @@ Genchi over HTTPS (this session had no gRPC): CCDScan GraphQL, the hosted regist
 #### Added
 - **Agent Registry check (D-026, D-009).** `facilitator/src/registry.ts`: reads the agent's CIS-8004 record (`agentOf`) straight from the registry contract over gRPC, decoded with the schema embedded in the registry's module; no hosted MCP or indexer. `POST /tabs` takes `agentTokenId` or `agentBadge` (Base58Check token address). The agent must be Active and the signing account must be its owner or `agentWallet`. The owner whose identity is checked is the registry owner. New refusals: `agent_not_registered`, `agent_revoked`, `agent_not_bound`, `owner_mismatch`, `registry_unavailable`. Each voucher re-checks the registry (60 s cache), so a revoked agent loses credit.
 - **`tab-ledger` 0.2.0.** Init takes the registry address. `openTab` takes the agent token id and the owner; both are stored per tab and logged in `TabOpened` and `AgentDelinquent`. A per-agent record (`viewAgent`: tabs opened, delinquencies, unpaid delinquent debt, last delinquent tab), reduced by a late `recordSettlement`. `viewLedger` returns owner, network and registry. 18 contract tests (5 new), one of them a byte-for-byte pin of every parameter and view shared with the TypeScript tests (`facilitator/test/fixtures.ledger-encoding.json`).
-- Verifiable build (D-027): `ledger.sh verifiable`, release in `contracts/releases/tab-ledger-0.2.0` (module `9d8007a6…1667a8e`, "Source and module match"). Not deployed yet.
+- Verifiable build (D-027): `ledger.sh verifiable`, release in `contracts/releases/tab-ledger-0.2.0` (module `0fc9eecd…d79a31c`, "Source and module match"). Not deployed yet.
 - Unpaid delinquency on the ledger refuses new tabs for that agent token (`agent_delinquent`).
 - **Late payment.** A delinquent tab can be paid in full; after finality the tab is `recording` until `recordSettlement` is on the ledger, which clears the agent's unpaid record. Idempotent and retried by the scheduler.
 - **Exposure cap per owner identity (D-012):** `maxOwnerExposure` (default 3,000 CCD, `TAB_MAX_OWNER_EXPOSURE`), refusal `owner_exposure_exceeded`.

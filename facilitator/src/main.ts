@@ -9,6 +9,10 @@
 //   TAB_SELLER_KEYS       JSON file [{name, payTo, keySha256}]: seller API keys (D-029). Required
 //                         to bind any host other than loopback. `node src/main.ts --hash-key <key>`
 //                         prints the keySha256 for a key.
+//                         The file is re-read when it changes (key rotation without a restart, D-034).
+//   TAB_ADMIN_KEY_SHA256  SHA-256 of the operator key for POST /tabs/:id/resolve (D-033); unset: route off
+//   TAB_ASSETS            settlement assets, e.g. "CCD,EURQ:eur:6"           (default CCD; D-023: only
+//                         euro-pegged tokens can be priced from chain parameters)
 //   TAB_REGISTRY          CIS-8004 instance, "<index>,<subindex>"             (default: testnet 12802,0)
 //   TAB_MAX_OWNER_EXPOSURE most credit per owner identity, µCCD              (default 3000000000)
 //   TAB_ALLOWED_IDPS      comma-separated identity provider ids              (default 0,3,5: testnet)
@@ -23,6 +27,7 @@ import { TESTNET } from './networks.ts';
 import { HttpNotifier } from './notify.ts';
 import { CachedRegistry, GrpcRegistry } from './registry.ts';
 import { createServer, parseSellerKeys, sha256hex, type SellerKey } from './server.ts';
+import { parseAssets } from './settlement.ts';
 import { DEFAULT_SERVICE_CONFIG, TabService } from './service.ts';
 import { TabStore } from './store.ts';
 import { VOUCHER_TAG } from './voucher.ts';
@@ -56,9 +61,15 @@ const port = Number(process.env.TAB_PORT ?? 4020);
 if (!Number.isInteger(port) || port < 1 || port > 65535) fail('TAB_PORT must be a port number');
 const host = process.env.TAB_HOST ?? '127.0.0.1';
 let sellers: SellerKey[] | null = null;
-if (process.env.TAB_SELLER_KEYS) {
-  try { sellers = parseSellerKeys(JSON.parse(fs.readFileSync(process.env.TAB_SELLER_KEYS, 'utf8'))); } catch (e) { fail(`TAB_SELLER_KEYS: ${(e as Error).message}`); }
+const sellersFile = process.env.TAB_SELLER_KEYS;
+let sellersMtime = 0;
+if (sellersFile) {
+  try { sellers = parseSellerKeys(JSON.parse(fs.readFileSync(sellersFile, 'utf8'))); sellersMtime = fs.statSync(sellersFile).mtimeMs; } catch (e) { fail(`TAB_SELLER_KEYS: ${(e as Error).message}`); }
 }
+const adminKeySha256 = process.env.TAB_ADMIN_KEY_SHA256 ?? null;
+let assets;
+try { assets = parseAssets(process.env.TAB_ASSETS ?? 'CCD'); } catch (e) { fail(`TAB_ASSETS: ${(e as Error).message}`); }
+if (adminKeySha256 !== null && !/^[0-9a-f]{64}$/.test(adminKeySha256)) fail('TAB_ADMIN_KEY_SHA256 must be 64 lowercase hex chars (node src/main.ts --hash-key <key>)');
 const loopback = host === '127.0.0.1' || host === '::1' || host === 'localhost';
 // Poka-yoke (D-029): an open facilitator on a public address is an open fee sink.
 if (!loopback && !sellers) fail(`TAB_HOST=${host} is not loopback; set TAB_SELLER_KEYS so only known sellers can use it`);
@@ -85,18 +96,18 @@ if (info.registry !== registryArg) fail(`ledger ${ledgerArg} names registry ${in
 const store = new TabStore(process.env.TAB_DB ?? './tab.db');
 const svc = new TabService({
   store, ledger,
-  chain: new GrpcChainReader(node, idps),
+  chain: new GrpcChainReader(node, idps, 60_000, assets),
   registry: new CachedRegistry(new GrpcRegistry(node, registryAddr), 60_000),
   notifier: new HttpNotifier(),
   settler: new ExactSettler({ sponsor, chaos: chaos as 'exit_after_submit' | undefined }),
   now: Date.now,
-  config: { ...DEFAULT_SERVICE_CONFIG, maxOwnerExposure, network: TESTNET.caip2 },
+  config: { ...DEFAULT_SERVICE_CONFIG, maxOwnerExposure, assets: Object.keys(assets), network: TESTNET.caip2 },
 });
 
 const supported = {
   kinds: [{
     x402Version: 2, scheme: 'batch-settlement', network: TESTNET.caip2,
-    extra: { ledger: ledgerArg, registry: registryArg, voucherFormat: VOUCHER_TAG, settlementScheme: 'exact', feePayer: sponsor.address, assets: ['CCD'] },
+    extra: { ledger: ledgerArg, registry: registryArg, voucherFormat: VOUCHER_TAG, settlementScheme: 'exact', feePayer: sponsor.address, assets: Object.keys(assets) },
   }],
   extensions: [],
   signers: { [TESTNET.caip2]: [sponsor.address] },
@@ -114,6 +125,19 @@ async function tick() {
 await tick(); // recover anything a previous run left in flight before serving requests
 setInterval(tick, tickMs).unref();
 
-createServer(svc, supported, { log, sellers }).listen(port, host, () => {
+// Seller keys: re-read when the file changes. A bad file is logged and the old keys stay in force.
+if (sellersFile) {
+  setInterval(() => {
+    try {
+      const m = fs.statSync(sellersFile).mtimeMs;
+      if (m === sellersMtime) return;
+      sellers = parseSellerKeys(JSON.parse(fs.readFileSync(sellersFile, 'utf8')));
+      sellersMtime = m;
+      log(`seller keys reloaded: ${sellers.map((k) => k.name).join(',')}`);
+    } catch (e) { log(`seller keys NOT reloaded, keeping the old ones: ${(e as Error).message}`); }
+  }, 10_000).unref();
+}
+
+createServer(svc, supported, { log, sellers: () => sellers, adminKeySha256, rateStore: store }).listen(port, host, () => {
   log(`tab facilitator on http://${host}:${port} ledger ${ledgerArg} registry ${registryArg} operator ${operator.address} sponsor ${sponsor.address} sellers ${sellers ? sellers.map((s) => s.name).join(',') : 'open (loopback only)'}${chaos ? ` CHAOS=${chaos}` : ''}`);
 });

@@ -145,7 +145,7 @@ What the seller is **not** guaranteed:
 - payment. This is credit, not escrow.
 - identity disclosure. Concordium can reveal who owns an account only under a court order through an investigating Authority and 2 of 3 Privacy Guardians, and reserves this for "exceptional cases of malpractice". Whether an unpaid debt qualifies is a legal question this binding does not answer.
 
-The facilitator is trusted to: report settlements honestly (`recordSettlement` is its statement plus a transfer hash, capped by the contract at what the agent signed), pay settlement fees from its sponsor account, and check the registry binding before `openTab` (the contract stores it but does not call the registry).
+The facilitator is trusted to: report settlements honestly (`recordSettlement` is its statement plus a transfer hash, capped by the contract at what the agent signed), pay settlement fees from its sponsor account, and pay the open fee. The registry binding is not on trust: since ledger 0.2.0, `openTab` calls the registry's `agentOf` and refuses an unknown, revoked, re-owned or unbound agent.
 
 ## Facilitator interface
 | Endpoint | Purpose |
@@ -180,7 +180,7 @@ The facilitator is trusted to: report settlements honestly (`recordSettlement` i
 
 ### Not supported in this version
 - **Dynamic pricing.** The scheme lets a server charge less than `amount`. Here the ledger records the signed cumulative total at default, so a charge below the signed price would let the ledger record more than was charged. `/settle` refuses `paymentRequirements.amount` ≠ `accepted.amount` (`dynamic_pricing_unsupported`).
-- **PLT settlement.** The minimum settlement is computed for a CCD transfer (635 energy); a PLT transfer's energy has not been measured.
+- **PLT settlement beyond euro pegs.** A sponsored PLT transfer costs 783–787 energy on testnet (quoted as 800); the fee is in CCD and the debt in the token, so the minimum needs the token's value, which the chain gives only for the euro. Token ids must be 1–16 letters or digits.
 
 ### Measured on testnet (13–22 Nov 2026)
 Sponsored CCD transfer: 635 energy, about 6 s to finality. 300 vouchers settled by one transfer (tx `1d3b75ac…5ec10`, fee exactly as quoted). The facilitator survived `kill -9` mid-stream and right after submitting a settlement; startup recovery found the finalized transfer (tx `e8263863…6ea9`). A delinquency was recorded by the scheduler alone. Evidence: `docs/genchi-2026-11-14-d005-d015-d016.md`, `docs/genchi-2026-11-22-d024-skeleton.md`, `docs/genchi-2026-11-27.md`.
@@ -193,3 +193,4 @@ Sponsored CCD transfer: 635 energy, about 6 s to finality. 300 vouchers settled 
 | Version | Date | Change |
 |---|---|---|
 | draft 1 | 2026-11-27 | First draft |
+| draft 2 | 2026-11-29 | The ledger checks the registry binding on chain; PLT energy measured |

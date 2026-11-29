@@ -23,7 +23,7 @@ import type { TabRecord, TabStatus, TabStore } from './store.ts';
 import {
   applyVoucher, fromWire, signedByAgent, toWire, verifyVoucher, voucherMessage, type AccountKeys, type SignedVoucher, type TabTerms, type VoucherRefusal,
 } from './voucher.ts';
-import type { LiveVerdict } from './chain.ts';
+import type { LiveVerdict, TxFacts } from './chain.ts';
 
 export type TxStatus = 'pending' | 'finalized' | 'failed' | 'absent';
 
@@ -31,10 +31,13 @@ export type TxStatus = 'pending' | 'finalized' | 'failed' | 'absent';
 export interface ChainReader {
   ownerVerdict(owner: string, settleBy: Date, now: Date): Promise<LiveVerdict>;
   accountKeys(address: string): Promise<AccountKeys>;
-  feeQuote(): Promise<FeeQuote>;
+  /** Fee and minimum settlement for an asset (default CCD), in that asset's atomic units. */
+  feeQuote(asset?: string): Promise<FeeQuote>;
   transactionStatus(txHash: string): Promise<TxStatus>;
   /** The account's next sequence number (nonce): every nonce below it has been used by a finalized transaction. */
   nextNonce(address: string): Promise<number>;
+  /** A finalized transaction's sender and, for a CCD transfer, recipient and amount; null if unknown or not final. */
+  transaction?(txHash: string): Promise<TxFacts | null>;
 }
 
 export type ServiceConfig = {
@@ -192,11 +195,18 @@ export class TabService {
    * cannot be checked again (one voucher, one call). Calls in flight may arrive in any order, so a
    * new voucher may land between two others, but only where both gaps hold a full price: the total
    * just below it plus its price, and its total plus the price of the reserved voucher just above.
-   * So two calls in flight never share one price. In memory: a restart forgets reservations (D-036).
+   * So two calls in flight never share one price. Kept in the store, so a restart keeps them (D-036).
    */
-  private readonly reserved = new Map<string, { sv: SignedVoucher; price: bigint; until: number }[]>();
-  /** Reserved vouchers overtaken by a later stored one: their call is paid by the later total. */
-  private readonly covered = new Map<string, { seq: number; text: string; until: number }[]>();
+  private loadInflight(tabId: string) {
+    const f = this.d.store.inflight(tabId);
+    return {
+      reserved: f.reserved.map((x) => ({ sv: fromWire(x.voucher), price: BigInt(x.price), until: x.until })),
+      covered: f.covered,
+    };
+  }
+  private saveInflight(tabId: string, reserved: { sv: SignedVoucher; price: bigint; until: number }[], covered: { seq: number; text: string; until: number }[]) {
+    this.d.store.setInflight(tabId, { reserved: reserved.map((x) => ({ voucher: toWire(x.sv), price: x.price.toString(), until: x.until })), covered });
+  }
   private readonly d: Deps;
   constructor(d: Deps) { this.d = d; }
 
@@ -316,7 +326,7 @@ export class TabService {
       });
     }
     let quote: FeeQuote;
-    try { quote = await this.d.chain.feeQuote(); } catch (e) { throw new TabError(503, 'chain_unavailable', `cannot read fee rates: ${(e as Error).message}`); }
+    try { quote = await this.d.chain.feeQuote(asset); } catch (e) { throw new TabError(503, 'chain_unavailable', `cannot read fee rates: ${(e as Error).message}`); }
     try { assertLimitCoversMinimum(limit, quote); } catch (e) { throw new TabError(400, 'limit_below_minimum', (e as Error).message, { minSettle: quote.minSettle.toString() }); }
 
     const minVoucherExpiry = dueAt + grace + c.voucherExpiryMarginSeconds;
@@ -476,8 +486,9 @@ export class TabService {
       const stored = r.latest ? fromWire(r.latest) : null;
       const storedSeq = stored?.voucher.seq ?? 0;
       const text = voucherMessage(sv.voucher);
-      const live = (this.reserved.get(r.tabId) ?? []).filter((x) => x.until > now && x.sv.voucher.seq > storedSeq);
-      this.reserved.set(r.tabId, live);
+      const inflight = this.loadInflight(r.tabId);
+      const live = inflight.reserved.filter((x) => x.until > now && x.sv.voucher.seq > storedSeq);
+      const cov = inflight.covered.filter((x) => x.until > now);
       const refuse = (invalidReason: VerifyRefusal, invalidMessage: string) => ({ isValid: false, invalidReason, invalidMessage, payer: r.agent, tab: this.summary(r) }) as VerifyResult;
       const commitment = (seq: number) => `${r.ledger}/${r.tabId}/${seq}`;
 
@@ -494,12 +505,11 @@ export class TabService {
           return refuse('amount_insufficient', `voucher ${above.sv.voucher.seq} in flight already counts this total; sign a total of at least ${above.sv.voucher.cumulativeAmount + price} with a higher seq`);
         }
         live.push({ sv, price, until: now + RESERVE_MS });
+        this.saveInflight(r.tabId, live, cov);
         return { isValid: true, payer: r.agent, applied: true, commitment: commitment(sv.voucher.seq), tab: this.summary(r) } as VerifyResult;
       }
 
       // Store. A reserved voucher overtaken by a later stored one is paid for by that later total.
-      const cov = (this.covered.get(r.tabId) ?? []).filter((x) => x.until > now);
-      this.covered.set(r.tabId, cov);
       if (stored && sv.voucher.seq < storedSeq && cov.some((x) => x.seq === sv.voucher.seq && x.text === text)) {
         return { isValid: true, payer: r.agent, applied: false, superseded: true, commitment: commitment(storedSeq), tab: this.summary(r) } as VerifyResult;
       }
@@ -510,7 +520,7 @@ export class TabService {
         r.updatedAt = now;
         this.d.store.save(r, { at: now, type: 'voucher', data: { seq: sv.voucher.seq, cumulativeAmount: sv.voucher.cumulativeAmount.toString(), price: price.toString() } });
         for (const x of live) if (x.sv.voucher.seq < sv.voucher.seq) cov.push({ seq: x.sv.voucher.seq, text: voucherMessage(x.sv.voucher), until: x.until });
-        this.reserved.set(r.tabId, live.filter((x) => x.sv.voucher.seq > sv.voucher.seq));
+        this.saveInflight(r.tabId, live.filter((x) => x.sv.voucher.seq > sv.voucher.seq), cov);
       }
       return { isValid: true, payer: r.agent, applied: v.applied, commitment: commitment(sv.voucher.seq), tab: this.summary(r) } as VerifyResult;
     });
@@ -527,9 +537,9 @@ export class TabService {
     if (req.tabId !== sv.voucher.tabId) throw new TabError(400, 'bad_request', 'the voucher names a different tab than the request');
     return this.locked(req.tabId, async () => {
       const text = voucherMessage(sv.voucher);
-      const live = this.reserved.get(req.tabId) ?? [];
+      const { reserved: live, covered } = this.loadInflight(req.tabId);
       const rest = live.filter((x) => !(x.sv.voucher.seq === sv.voucher.seq && voucherMessage(x.sv.voucher) === text));
-      this.reserved.set(req.tabId, rest);
+      this.saveInflight(req.tabId, rest, covered);
       return { released: rest.length !== live.length };
     });
   }
@@ -568,7 +578,7 @@ export class TabService {
   /** Quoted from live chain parameters at every call, so the fee share at submission is the current one (D-023). */
   private async decide(r: TabRecord): Promise<SettleDecision> {
     let quote: FeeQuote;
-    try { quote = await this.d.chain.feeQuote(); } catch (e) { throw new TabError(503, 'chain_unavailable', `cannot read fee rates: ${(e as Error).message}`); }
+    try { quote = await this.d.chain.feeQuote(r.asset); } catch (e) { throw new TabError(503, 'chain_unavailable', `cannot read fee rates: ${(e as Error).message}`); }
     if (r.status === 'delinquent') {
       // Paying a delinquent debt is always worth it to the agent: it clears its record on the ledger.
       const owed = atomic(outstanding(r));
@@ -707,6 +717,45 @@ export class TabService {
     this.d.store.save(r, {
       at: t, type: 'held_for_review',
       data: { txHash: s.txHash, txNonce: s.txNonce ?? null, agentNextNonce: next, reason: next === null ? 'nonce_unreadable' : s.txNonce == null ? 'tx_nonce_unknown' : 'nonce_used' },
+    });
+  }
+
+  // ---------------------------------------------------------------- operator: resolve a held tab (D-033)
+  /**
+   * Resolve a `held` tab (D-030) with a transaction the operator found on the explorer. Both answers
+   * are checked on chain, never taken on the operator's word:
+   *   paid:     `txHash` is a finalized CCD transfer from the agent to the tab's payTo of exactly
+   *             the settlement amount. The tab is settled with that hash.
+   *   not_sent: `txHash` is the finalized transaction that used the nonce, sent by the agent, and it
+   *             is not such a transfer. The settlement was never sent; the tab reopens.
+   */
+  async resolveHeld(tabId: string, req: { outcome?: unknown; txHash?: unknown }): Promise<TabSummary> {
+    if (req.outcome !== 'paid' && req.outcome !== 'not_sent') throw new TabError(400, 'bad_request', 'outcome must be "paid" or "not_sent"');
+    if (typeof req.txHash !== 'string' || !/^[0-9a-f]{64}$/.test(req.txHash)) throw new TabError(400, 'bad_request', 'txHash must be 64 lowercase hex chars');
+    const txHash = req.txHash;
+    return this.locked(tabId, async () => {
+      const r = this.d.store.get(tabId);
+      if (!r) throw new TabError(404, 'unknown_tab', `no tab ${tabId}`);
+      if (r.status !== 'held') throw new TabError(409, 'not_held', `tab is ${r.status}`);
+      if (!this.d.chain.transaction) throw new TabError(501, 'not_supported', 'this chain reader cannot read transactions');
+      let tx: TxFacts | null;
+      try { tx = await this.d.chain.transaction(txHash); } catch (e) { throw new TabError(503, 'chain_unavailable', (e as Error).message); }
+      if (!tx) throw new TabError(409, 'tx_not_final', `transaction ${txHash} is unknown or not finalized`);
+      const isOurTransfer = !tx.failed && tx.sender === r.agent && tx.transfer?.to === r.payTo && tx.transfer.amount === big(r.settlement?.amount);
+      const t = this.d.now();
+      if (req.outcome === 'paid') {
+        if (!isOurTransfer) throw new TabError(409, 'not_the_settlement', `transaction ${txHash} is not a transfer of ${r.settlement?.amount} from ${r.agent} to ${r.payTo}`, { tx });
+        this.d.store.save({ ...r, updatedAt: t }, { at: t, type: 'resolved', data: { outcome: 'paid', txHash, recorded: r.settlement?.txHash } });
+        r.status = 'settling';
+        this.finalizeSettlement(r, txHash);
+        if (r.status === 'recording') await this.recordLateSettlement(r).catch(() => undefined);
+      } else {
+        if (tx.sender !== r.agent) throw new TabError(409, 'not_the_agents', `transaction ${txHash} was not sent by the agent ${r.agent}`, { tx });
+        if (isOurTransfer) throw new TabError(409, 'is_the_settlement', `transaction ${txHash} is the settlement itself; resolve as paid`, { tx });
+        this.d.store.save({ ...r, updatedAt: t }, { at: t, type: 'resolved', data: { outcome: 'not_sent', usedBy: txHash } });
+        this.failSettlement(r, 'resolved_not_sent');
+      }
+      return this.summary(this.d.store.get(tabId)!);
     });
   }
 

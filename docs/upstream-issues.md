@@ -6,7 +6,7 @@ Drafts only. Nothing has been filed. Filing is outward-facing, so it waits for t
 
 ## 1. `Concordium/concordium-node-sdk-js`: `Transaction.getAccountTransactionHash` returns a hash the chain never reports for V1 (sponsored) transactions
 
-**Version:** `@concordium/web-sdk` 12.0.2 (also seen with 12.x generally; not checked on 12.0.3).
+**Versions:** `@concordium/web-sdk` 12.0.2, 12.0.3 and 12.1.0 (the finalized fixture below gives the wrong hash in all three; checked 27 Nov 2026).
 
 **What happens.** For a version-1 transaction (a sponsored transaction with a sponsor signature), `Transaction.getAccountTransactionHash(tx)` returns a hash that differs from the hash the node reports when the transaction is submitted, and from the hash under which it finalizes. For version-0 transactions the two agree.
 
@@ -24,7 +24,7 @@ Drafts only. Nothing has been filed. Filing is outward-facing, so it waits for t
 
 ---
 
-## 2. `x402-foundation/x402`: `scheme_exact_concordium.md` and `@x402/concordium` 2.31.0 disagree
+## 2. `x402-foundation/x402`: `scheme_exact_concordium.md` and `@x402/concordium` 2.31.0 / 2.32.0 disagree
 
 **What differs** (found 13 Nov 2026 while running the exact flow on Concordium testnet):
 

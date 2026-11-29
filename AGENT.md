@@ -32,6 +32,7 @@ Operating guide for any AI agent (or human) working in this repo. Read `BRIEF.md
 | D-013 probe (on or after 1 Dec) | `cd spikes && node d013_lapsed_probe.mjs --send` |
 | Agent client tests | `cd packages/client && npm test` |
 | Demo end to end, offline (agent → seller → facilitator) | `cd demo && npm test` |
+| Explorer: test, build, deploy (Vercel, read only) | `cd explorer && npm test`; `npx vercel build --prod && npx vercel deploy --prebuilt --prod` (`explorer/README.md`) |
 | Demo on testnet | `demo/README.md` |
 | Register the demo agent in CIS-8004 testnet | `cd spikes && node register_agent.mjs` (read-only), `--send` to register |
 | Run all facilitator tests (unit + live testnet) | `cd facilitator && npm test` |
@@ -82,6 +83,12 @@ Verifiable builds (25 Nov): `cargo concordium build --verifiable` runs `cargo +<
 - Testnet identity providers: 0 Concordium testnet IP, 3 Digital Trust Solutions TestNet, 5 Dataspike.
 - Identity disclosure is started by an investigating Authority under court orders, needs 2 of 3 Privacy Guardians, and is reserved for exceptional cases of malpractice.
 - Cloud sessions behind the agent proxy get HTTPS on 443 only: no gRPC, so no `ConcordiumGRPCNodeClient`. Use CCDScan, wallet-proxy and the registry service to read, and run anything that sends from a machine with gRPC.
+
+## Verified facts (29 Nov 2026, live through the explorer: `docs/genchi-2026-11-29.md`)
+- Vercel functions reach `grpc.testnet.concordium.com:20000`; the cloud session's proxy does not. A read-only check that needs gRPC can run as an explorer route.
+- `agentOf`'s return fields in byte order: `token_id, owner_account, agent_uri, metadata_hash, external_reference, agent_wallet, status, registered_at, revoked_at, revocation_reason, on_chain_metadata`. CCDScan's schema display sorts fields by name; never take byte order from it.
+- A sponsored PLT transfer costs 783–787 energy on testnet; unsponsored 649–653. Our sponsored CCD settlement: 635.
+- Explorer: https://tab-explorer-iota.vercel.app, Vercel project `tab-explorer`, team `kod-kenyalangs-projects`, Node 22.
 
 ## Principles and how each applies here
 
@@ -134,7 +141,7 @@ Each principle below is a working rule for Tab, not a slogan. ("Huawei IPD" appe
   - the owner whose identity backs a tab is read from the registry, never taken from the request.
 
 ### 9. Theory of Constraints
-- Name the current bottleneck in the daily note and work only on it. Cleared: owner identity check (D-001, 13 Nov); voucher format, minimum settlement and offline-agent rules (D-005, D-015, D-016, 14 Nov); the `tab-ledger` contract with on-chain voucher check and delinquency (D-020, contract half of D-022, 17 Nov). Cleared 22 Nov: the facilitator as a running service (D-022, D-024). Built 25 Nov, offline: the registry check and ledger 0.2.0 (D-026). Current constraint: **testnet evidence for 0.2.0** (D-032): deploy the verifiable module, run `spikes/d026_testnet.mjs`. The demo (30 Nov–5 Dec) depends on it.
+- Name the current bottleneck in the daily note and work only on it. Cleared: owner identity check (D-001, 13 Nov); voucher format, minimum settlement and offline-agent rules (D-005, D-015, D-016, 14 Nov); the `tab-ledger` contract with on-chain voucher check and delinquency (D-020, contract half of D-022, 17 Nov). Cleared 22 Nov: the facilitator as a running service (D-022, D-024). Built 25 Nov, offline: the registry check and ledger 0.2.0 (D-026). Current constraint: **testnet evidence for the 0.2.0 write path** (D-032): it needs the testnet keys, which live on the owner's machine. Run `spikes/register_agent.mjs --send`, then `spikes/d026_testnet.mjs --token <id>`. The read path was verified live on 29 Nov.
 - Don't optimise UI or docs while the constraint is unresolved.
 
 ### 10. UNIX Philosophy

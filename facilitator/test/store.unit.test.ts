@@ -31,3 +31,11 @@ test('withStatus lists tabs in the given states', () => {
   for (const [id, st] of [['a', 'open'], ['b', 'settled'], ['c', 'settling']] as const) s.insert(rec(id, st), null, { at: 0, type: 'opening', data: null });
   assert.deepEqual(s.withStatus('open', 'settling').map((r) => r.tabId), ['a', 'c']);
 });
+
+test('rateTake: a rolling window per key, kept in the database (D-034)', () => {
+  const s = new TabStore(':memory:');
+  assert.deepEqual([s.rateTake('a', 0, 2, 3600_000), s.rateTake('a', 1, 2, 3600_000)], [0, 0]);
+  assert.ok(s.rateTake('a', 2, 2, 3600_000) > 0);
+  assert.equal(s.rateTake('b', 2, 2, 3600_000), 0, 'other keys unaffected');
+  assert.equal(s.rateTake('a', 3600_001, 2, 3600_000), 0, 'the window rolls');
+});

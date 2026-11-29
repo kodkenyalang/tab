@@ -30,13 +30,16 @@ A Concordium contract cannot see account transfers. `recordSettlement` is the fa
 ### The facilitator absorbs the settlement fee (D-021)
 The sponsor account pays the fee for every settlement (about €0.0127) and records it as owed by the seller. Nothing collects it yet. The minimum settlement keeps the fee at or under 5% of what is settled. Billing sellers (netting from settlements, or a prepaid fee balance) is designed for after the hackathon.
 
-### Tab trusts the agent's owner binding as the facilitator saw it (D-031)
-The facilitator checks the registry before it opens a tab and puts the token id and owner on the ledger. The contract stores them but does not call the registry itself. Anyone can compare a tab with the registry's `agentOf(token)`.
+### The agent binding is checked by the chain (D-031, since 29 Nov)
+`openTab` calls the registry's `agentOf` itself and refuses an unknown, revoked, re-owned or unbound agent. What remains the facilitator's word is the settlement record (above).
 
-### Fees on chain are quoted for CCD (D-023)
-The minimum settlement is computed from live chain parameters for a CCD transfer, and re-quoted when the agent submits. A stablecoin (PLT) transfer has a different energy cost that we have not measured.
+### Stablecoins: euro-pegged only, and not yet settled through our code (D-023)
+The minimum settlement is computed from live chain parameters and re-quoted when the agent submits. For a stablecoin (PLT), the energy is measured from other people's sponsored transfers on testnet (783–787; we quote 800), and the fee can be priced only for euro-pegged tokens, since the chain publishes only the euro rate. Token ids containing `-` do not fit the voucher format yet. No PLT tab has been settled through our code.
 
 ## Operations
+
+### The facilitator is not publicly hosted (D-040)
+The explorer is public and read-only. The facilitator needs an always-on host with a disk and its keys, so it is not on Vercel; for the demo it runs on the operator's machine.
 
 ### One database, no replica (D-008)
 The facilitator keeps tab state in one SQLite file. Losing it loses convenience, not the debt: the tab terms are on the ledger, the debt is the latest voucher the agent signed, and settlements are transfer hashes on chain. Sellers keep the latest voucher they forwarded, and the agent's client keeps its own (`TabClient.latest`). Recovery steps are in `docs/runbook.md`.

@@ -122,3 +122,20 @@ test('genchi: the TokenIdU64 parameter encoding matches a live Registered event 
   assert.equal(raw[0], 0xf0);
   assert.equal(raw.subarray(1, 10).toString('hex'), encodeTokenIdU64(1545n).toString('hex'));
 });
+
+// ---------------------------------------------------------------- genchi 29 Nov: live bytes
+// The exact bytes agentOf returned on testnet, and the registry module's own schema, both read live
+// over gRPC by the deployed explorer. Decoded here through the same path GrpcRegistry uses.
+import { ContractName, EntrypointName, deserializeReceiveReturnValue } from '@concordium/web-sdk';
+const live = JSON.parse(fs.readFileSync(new URL('./fixtures.registry-live.testnet.json', import.meta.url), 'utf8'));
+test('live: agentOf bytes from testnet decode, with the registry\'s own schema, to the records GrpcRegistry returned', () => {
+  const schema = Buffer.from(live.schemaHex, 'hex');
+  for (const [token, r] of Object.entries<any>(live.records)) {
+    const bytes = Buffer.from(r.raw, 'hex');
+    const decoded = deserializeReceiveReturnValue(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length) as ArrayBuffer, schema.buffer.slice(schema.byteOffset, schema.byteOffset + schema.length) as ArrayBuffer, ContractName.fromString('CIS-8004'), EntrypointName.fromString('agentOf'));
+    const got = agentFromSchemaJson(decoded, BigInt(token));
+    const want = r.expected ? { tokenId: BigInt(token), owner: r.expected.owner, agentWallet: r.expected.agentWallet, status: r.expected.status } : null;
+    assert.deepEqual(got, want, `token ${token}`);
+  }
+  assert.deepEqual(live.agentOfFieldOrder.slice(0, 7), ['token_id', 'owner_account', 'agent_uri', 'metadata_hash', 'external_reference', 'agent_wallet', 'status']);
+});

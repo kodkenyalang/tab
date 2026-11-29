@@ -1,0 +1,19 @@
+{
+  "name": "tab-explorer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read-only explorer for Tab on Concordium testnet: ledger tabs and defaults, agent registry checks. Deploys to Vercel.",
+  "type": "module",
+  "engines": { "node": "22.x" },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node build.mjs && node --disable-warning=ExperimentalWarning --test test/*.test.mjs",
+    "local": "node build.mjs && node local.mjs"
+  },
+  "dependencies": {
+    "@concordium/web-sdk": "12.0.2"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

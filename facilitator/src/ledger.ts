@@ -27,6 +27,8 @@ export const LEDGER_ERRORS = [
   'ParseParams', 'Unauthorized', 'MalformedText', 'TabExists', 'UnknownTab', 'VoucherExpired', 'VoucherStale',
   'AmountDecreased', 'TabExhausted', 'WrongSigner', 'InvalidSignature', 'Log', 'TabFrozen', 'BadTerms',
   'SettlementTooLarge', 'GraceNotOver', 'NothingOutstanding', 'AlreadyDelinquent',
+  // 0.2.0, D-031: openTab asks the registry itself.
+  'AgentNotRegistered', 'AgentRevoked', 'OwnerMismatch', 'AgentNotBound', 'RegistryUnreadable',
 ] as const;
 export type LedgerError = (typeof LEDGER_ERRORS)[number];
 
@@ -150,6 +152,57 @@ export function decodeViewLedger(b: Buffer): LedgerInfo {
   return { owner, network, registry: `${index},${subindex}` };
 }
 
+/** Ledger module versions this codec knows. 0.1.0 is testnet 13057,0; 0.2.0 adds the agent token and owner. */
+export type LedgerVersion = '0.1.0' | '0.2.0';
+export const LEDGER_MODULES: Record<string, LedgerVersion> = {
+  ee1907a4342ff226dad4432a528f98a317fbca3307f91714709d31c0e1ab84ad: '0.1.0',
+  'd70ddca7c39474baabd3d6467afe2376dc152281cc85f6d83d17249fb8cafeb7': '0.2.0',
+};
+
+export type LedgerEvent =
+  | { type: 'TabOpened'; tabId: string; agentToken: bigint | null; agent: string; owner: string | null; payTo: string; limit: bigint }
+  | { type: 'VoucherRecorded'; tabId: string; seq: bigint; cumulativeAmount: bigint }
+  | { type: 'SettlementRecorded'; tabId: string; amount: bigint; settledAmount: bigint; txHash: string }
+  | { type: 'AgentDelinquent'; tabId: string; agentToken: bigint | null; agent: string; owner: string | null; kind: DelinquencyKind; outstanding: bigint };
+
+/**
+ * Decode one logged event (the `Event` enum in contracts/tab-ledger/src/lib.rs). 0.1.0 events carry
+ * no token or owner (null here). Pinned to real 0.1.0 events from testnet and to the 0.2.0 bytes
+ * the contract produces (fixtures.ledger-events.testnet.json, fixtures.ledger-encoding.json).
+ */
+export function decodeLedgerEvent(b: Buffer, version: LedgerVersion): LedgerEvent {
+  let o = 1;
+  const v2 = version === '0.2.0';
+  const need = (k: number) => { if (o + k > b.length) throw new Error(`event: too short for ledger ${version} (wrong ledger version?)`); };
+  const tab = () => { need(16); const t = b.subarray(o, o + 16).toString('hex'); o += 16; return t; };
+  const n = () => { need(8); const v = b.readBigUInt64LE(o); o += 8; return v; };
+  const account = () => { need(32); const a = AccountAddress.fromBuffer(b.subarray(o, o + 32)).address; o += 32; return a; };
+  let e: LedgerEvent;
+  switch (b[0]) {
+    case 0: { const tabId = tab(); const agentToken = v2 ? n() : null; const agent = account(); const owner = v2 ? account() : null; e = { type: 'TabOpened', tabId, agentToken, agent, owner, payTo: account(), limit: n() }; break; }
+    case 1: e = { type: 'VoucherRecorded', tabId: tab(), seq: n(), cumulativeAmount: n() }; break;
+    case 2: { const tabId = tab(); const amount = n(), settledAmount = n(); const txHash = b.subarray(o, o + 32).toString('hex'); o += 32; e = { type: 'SettlementRecorded', tabId, amount, settledAmount, txHash }; break; }
+    case 3: {
+      const tabId = tab(); const agentToken = v2 ? n() : null; const agent = account(); const owner = v2 ? account() : null;
+      const kind = KIND_NAMES[b[o++]];
+      if (!kind) throw new Error('event: bad delinquency kind');
+      e = { type: 'AgentDelinquent', tabId, agentToken, agent, owner, kind, outstanding: n() }; break;
+    }
+    default: throw new Error(`event: unknown tag ${b[0]}`);
+  }
+  if (o !== b.length) throw new Error(`event: ${b.length - o} trailing bytes (wrong ledger version?)`);
+  return e;
+}
+
+/** Decode viewTab of a 0.1.0 ledger (no token, no owner), for reading 13057,0. */
+export function decodeViewTabV1(b: Buffer): Omit<LedgerTab, 'agentToken' | 'owner'> | null {
+  if (b[0] === 0 && b.length === 1) return null;
+  if (b[0] !== 1) throw new Error('viewTab: bad option tag');
+  const synth = Buffer.concat([Buffer.from([1]), Buffer.alloc(8), b.subarray(1, 33), b.subarray(1, 33), b.subarray(33)]);
+  const { agentToken: _t, owner: _o, ...rest } = decodeViewTab(synth)!;
+  return rest;
+}
+
 export function parseLedgerAddress(s: string): ContractAddress.Type {
   const m = /^(0|[1-9]\d{0,19}),(0|[1-9]\d{0,19})$/.exec(s);
   if (!m) throw new Error(`ledger must be "<index>,<subindex>", got ${JSON.stringify(s)}`);
@@ -183,7 +236,8 @@ export interface Ledger {
   viewAgent(agentToken: bigint): Promise<AgentRecord | null>;
 }
 
-const ENERGY = Energy.create(30000n);
+// openTab calls the registry (agentOf) on 0.2.0; the sender pays only the energy used.
+const ENERGY = Energy.create(60000n);
 
 /**
  * Talks to one tab-ledger instance. `operator` is the account that owns the instance (only it may

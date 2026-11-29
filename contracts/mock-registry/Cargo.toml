@@ -1,0 +1,17 @@
+[package]
+name = "mock-registry"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Test double of the CIS-8004 Agent Registry: agentOf returns whatever bytes a test stored. Used by tab-ledger's contract tests only."
+publish = false
+
+[dependencies]
+concordium-std = "11.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = "s"
+codegen-units = 1

@@ -41,7 +41,7 @@ Each voucher re-reads the registry, through a 60-second cache. A revoked agent, 
 On the live registry, 499 of 500 agents sign with their owner's key (D-017). Check 3 accepts that, and also accepts the better arrangement: a separate agent account set as `agentWallet`, which the registry only allows with proof of control. In both cases the identity checked in step 7 is the registry owner's.
 
 ## What is not proven
-- **The binding is attested, not enforced by the contract.** `tab-ledger` stores the token and owner the facilitator gives it; it does not call the registry itself (D-031). Anyone can check a tab against `agentOf(token)` on the registry.
+- **The binding is enforced by the contract (D-031, 29 Nov).** `openTab` calls `agentOf` on the registry named at init and refuses `AgentNotRegistered`, `AgentRevoked`, `OwnerMismatch`, `AgentNotBound`, `RegistryUnreadable`. The facilitator's check (steps 1–4) runs first, so a refusal on chain means the registry changed in between.
 - **The decoder has met the live registry's schema, not a live invoke.** 27 Nov: the return type of `agentOf` was read from the schema embedded in the testnet CIS-8004 module (through CCDScan) and our decoder is pinned to it and to live records (`docs/genchi-2026-11-27.md` §1). A raw `agentOf` call over gRPC is still to run: `spikes/d026_testnet.mjs --probe` (D-032).
 - **Exposure is per facilitator.** Another facilitator, or another ledger, does not see these tabs (D-012). The on-chain agent record covers delinquency across sellers on one ledger, not live exposure.
 
@@ -50,4 +50,4 @@ On the live registry, 499 of 500 agents sign with their owner's key (D-017). Che
 
 ## Follow-up
 - Run `spikes/d026_testnet.mjs --token <id> --probe`, then the full trace (D-032).
-- Consider a cross-contract `agentOf` call in `openTab`, so the ledger enforces the binding itself (D-031).
+- Done 29 Nov: the cross-contract `agentOf` call in `openTab` (D-031); layout from the registry module's embedded schema, read live (`docs/genchi-2026-11-29.md`).

@@ -805,3 +805,61 @@ test('chaos: a settlement in flight when the node goes down stays settling, then
   await e.svc.tick();
   assert.equal(e.svc.get(tab.tabId).status, 'settled');
 });
+
+test('D-036: a reservation survives a restart, so a request in flight still cannot share its voucher', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tab-'));
+  const db = path.join(dir, 'tab.db');
+  const e = setup({ db });
+  const { tab, voucherTemplate: t } = await openTab(e);
+  const v1 = await voucherFor(t, 1, PRICE);
+  assert.equal((await e.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v1 }, { store: false })).isValid, true);
+  e.store.close();
+  const e2 = setup({ db });
+  const again = await e2.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v1 }, { store: false });
+  assert.equal(!again.isValid && again.invalidReason, 'voucher_pending', 'still reserved after the restart');
+  const overlap = await e2.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: await voucherFor(t, 2, PRICE + 1n) }, { store: false });
+  assert.equal(!overlap.isValid && overlap.invalidReason, 'amount_insufficient');
+  assert.equal((await e2.svc.verify({ tabId: tab.tabId, price: PRICE.toString(), voucher: v1 })).isValid, true, 'and it settles after the restart');
+  e2.store.close();
+  fs.rmSync(dir, { recursive: true });
+});
+
+// ---------------------------------------------------------------- D-033: resolving a held tab
+async function heldTab() {
+  const e = setup();
+  const { tab, voucherTemplate: t } = await openTab(e);
+  await verify(e, tab.tabId, await voucherFor(t, 1, 90n * PRICE), 90n * PRICE);
+  e.settler.mode = 'lost_after_submit';
+  await e.svc.settle(tab.tabId, payment('90000000'));
+  e.nonce.next = 6;
+  e.clock.advance((2_000_000_000 - 1_800_000_000 + 61) * 1000);
+  await e.svc.tick();
+  assert.equal(e.svc.get(tab.tabId).status, 'held');
+  const txs = new Map<string, any>();
+  e.chain.transaction = async (h) => txs.get(h) ?? null;
+  return { e, tabId: tab.tabId, txs };
+}
+const H = (c: string) => c.repeat(64);
+
+test('D-033: a held tab resolves as paid only with the real transfer, checked on chain', async () => {
+  const { e, tabId, txs } = await heldTab();
+  txs.set(H('a'), { failed: false, sender: fx.agent, transfer: { to: fx.seller, amount: 89_000_000n } });
+  txs.set(H('b'), { failed: false, sender: fx.agent, transfer: { to: fx.seller, amount: 90_000_000n } });
+  await assert.rejects(e.svc.resolveHeld(tabId, { outcome: 'paid', txHash: H('a') }), (err: TabError) => err.code === 'not_the_settlement');
+  await assert.rejects(e.svc.resolveHeld(tabId, { outcome: 'paid', txHash: H('c') }), (err: TabError) => err.code === 'tx_not_final');
+  const s = await e.svc.resolveHeld(tabId, { outcome: 'paid', txHash: H('b') });
+  assert.deepEqual([s.status, s.settled, s.settlement?.txHash], ['settled', '90000000', H('b')]);
+  await assert.rejects(e.svc.resolveHeld(tabId, { outcome: 'paid', txHash: H('b') }), (err: TabError) => err.code === 'not_held');
+});
+
+test('D-033: a held tab reopens only if the nonce went to another transaction of the agent', async () => {
+  const { e, tabId, txs } = await heldTab();
+  txs.set(H('d'), { failed: false, sender: fx.seller, transfer: null });
+  txs.set(H('e'), { failed: false, sender: fx.agent, transfer: { to: fx.seller, amount: 90_000_000n } });
+  txs.set(H('f'), { failed: false, sender: fx.agent, transfer: { to: fx.sponsor, amount: 5n } });
+  await assert.rejects(e.svc.resolveHeld(tabId, { outcome: 'not_sent', txHash: H('d') }), (err: TabError) => err.code === 'not_the_agents');
+  await assert.rejects(e.svc.resolveHeld(tabId, { outcome: 'not_sent', txHash: H('e') }), (err: TabError) => err.code === 'is_the_settlement');
+  const s = await e.svc.resolveHeld(tabId, { outcome: 'not_sent', txHash: H('f') });
+  assert.deepEqual([s.status, s.settlement?.state], ['open', 'failed']);
+  await assert.rejects(e.svc.resolveHeld(tabId, { outcome: 'maybe', txHash: H('f') }), (err: TabError) => err.code === 'bad_request');
+});
