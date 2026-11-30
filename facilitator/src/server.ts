@@ -34,6 +34,7 @@
 // 409 wrong state, 429 slow down, 5xx retry.
 import crypto from 'node:crypto';
 import http from 'node:http';
+import net from 'node:net';
 import { TabError, type TabService } from './service.ts';
 
 const json = (x: unknown) => JSON.stringify(x, (_, v) => (typeof v === 'bigint' ? v.toString() : v));
@@ -50,6 +51,12 @@ export type ServerOptions = {
   sellers?: SellerKey[] | null | (() => SellerKey[] | null);
   /** SHA-256 of the operator key for POST /tabs/:id/resolve. Absent: the route is off (D-033). */
   adminKeySha256?: string | null;
+  /**
+   * Behind a reverse proxy on this host every connection comes from loopback, which would make the
+   * per-client limit one global limit. With trustProxy, a loopback connection's client is the first
+   * X-Forwarded-For address. Never trusted from a non-loopback peer.
+   */
+  trustProxy?: boolean;
   /** Durable rate limiting (TabStore.rateTake). Absent: in memory. */
   rateStore?: { rateTake(key: string, now: number, max: number, windowMs: number): number } | null;
   /** Requests to POST /tabs allowed per rolling hour. */
@@ -122,6 +129,12 @@ export function createServer(svc: TabService, supported: SupportedInfo, opts: Se
   const perAgentMem = new RateLimiter(agentMax, o.now), perClientMem = new RateLimiter(clientMax, o.now);
   const take = (kind: 'agent' | 'client', key: string) =>
     o.rateStore ? o.rateStore.rateTake(`${kind}:${key}`, now(), kind === 'agent' ? agentMax : clientMax, 3600_000) : (kind === 'agent' ? perAgentMem : perClientMem).take(key);
+  const clientOf = (req: http.IncomingMessage): string => {
+    const peer = (req.socket.remoteAddress ?? '?').replace(/^::ffff:/, '');
+    if (!o.trustProxy || !(peer === '127.0.0.1' || peer === '::1')) return peer;
+    const first = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim().replace(/^::ffff:/, '');
+    return net.isIP(first) ? first : peer;
+  };
   const asAdmin = (req: http.IncomingMessage) => {
     if (!o.adminKeySha256) throw new TabError(404, 'not_found', 'the operator route is off (set TAB_ADMIN_KEY_SHA256)');
     const m = /^Bearer (\S{16,256})$/.exec(req.headers.authorization ?? '');
@@ -156,7 +169,7 @@ export function createServer(svc: TabService, supported: SupportedInfo, opts: Se
       if (m === 'GET' && url.pathname === '/supported') return send(200, supported);
       if (m === 'POST' && url.pathname === '/tabs') {
         const b = await body(req);
-        const wait = Math.max(take('client', req.socket.remoteAddress ?? '?'), typeof b?.agent === 'string' ? take('agent', b.agent) : 0);
+        const wait = Math.max(take('client', clientOf(req)), typeof b?.agent === 'string' ? take('agent', b.agent) : 0);
         sellersNow();
         if (wait > 0) return send(429, { error: 'rate_limited', message: `too many tab opens; retry in ${wait} s`, retryAfterSeconds: wait }, { 'retry-after': String(wait) });
         if (payTos && !payTos.has(b?.payTo)) throw new TabError(403, 'unknown_seller', 'payTo is not a seller of this facilitator');

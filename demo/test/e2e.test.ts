@@ -64,7 +64,7 @@ const svc = new TabService({
   config: { ...DEFAULT_SERVICE_CONFIG, network: NET },
 });
 const SELLER_KEY = 'demo-seller-key-0123456789abcdef';
-const fac = createServer(svc, {}, { sellers: [{ name: 'demo-seller', payTo: fx.seller, keySha256: sha256hex(SELLER_KEY) }], opensPerAgentPerHour: 50 });
+const fac = createServer(svc, { kinds: [{ x402Version: 2, scheme: 'batch-settlement', network: NET, extra: { ledger: '13057,0' } }] }, { sellers: [{ name: 'demo-seller', payTo: fx.seller, keySha256: sha256hex(SELLER_KEY) }], opensPerAgentPerHour: 50 });
 await new Promise<void>((r) => fac.listen(0, '127.0.0.1', r));
 const FAC = `http://127.0.0.1:${(fac.address() as AddressInfo).port}`;
 const seller = new TabSeller({ facilitator: FAC, payTo: fx.seller, apiKey: SELLER_KEY, network: NET });
@@ -72,7 +72,7 @@ const app = createSellerApp(seller, PRICE);
 await new Promise<void>((r) => app.server.listen(0, '127.0.0.1', r));
 const SELLER = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
 const exact = { createPaymentPayload: async (_v: number, req: any) => ({ x402Version: 2, payload: { amount: req.amount, payer: fx.agent } }) };
-const client = (token: string) => new TabClient({ facilitator: FAC, agent, agentTokenId: token, exact });
+const client = (token: string) => new TabClient({ facilitator: FAC, agent, agentTokenId: token, exact, now: () => 1_800_000_000_000 });
 const OPEN = { limit: '400000000', dueInSeconds: 3600, graceSeconds: 600 };
 
 test('demo: 300 paid calls on one tab, one transfer, one ledger write', async () => {

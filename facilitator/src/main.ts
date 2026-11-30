@@ -13,6 +13,9 @@
 //   TAB_ADMIN_KEY_SHA256  SHA-256 of the operator key for POST /tabs/:id/resolve (D-033); unset: route off
 //   TAB_ASSETS            settlement assets, e.g. "CCD,EURQ:eur:6"           (default CCD; D-023: only
 //                         euro-pegged tokens can be priced from chain parameters)
+//   TAB_ALLOW_LOOPBACK_WEBHOOKS=1  accept http webhooks on 127.0.0.1 (local demos only; off by default, SSRF)
+//   TAB_TRUST_PROXY=1     behind a reverse proxy on this host: take the client address from X-Forwarded-For
+//                         when the connection comes from loopback (rate limits per client, D-034)
 //   TAB_REGISTRY          CIS-8004 instance, "<index>,<subindex>"             (default: testnet 12802,0)
 //   TAB_MAX_OWNER_EXPOSURE most credit per owner identity, µCCD              (default 3000000000)
 //   TAB_ALLOWED_IDPS      comma-separated identity provider ids              (default 0,3,5: testnet)
@@ -67,6 +70,9 @@ if (sellersFile) {
   try { sellers = parseSellerKeys(JSON.parse(fs.readFileSync(sellersFile, 'utf8'))); sellersMtime = fs.statSync(sellersFile).mtimeMs; } catch (e) { fail(`TAB_SELLER_KEYS: ${(e as Error).message}`); }
 }
 const adminKeySha256 = process.env.TAB_ADMIN_KEY_SHA256 ?? null;
+const flag = (k: string) => { const v = process.env[k]; if (v !== undefined && v !== '0' && v !== '1') fail(`${k} must be 0 or 1`); return v === '1'; };
+const allowLoopbackWebhooks = flag('TAB_ALLOW_LOOPBACK_WEBHOOKS');
+const trustProxy = flag('TAB_TRUST_PROXY');
 let assets;
 try { assets = parseAssets(process.env.TAB_ASSETS ?? 'CCD'); } catch (e) { fail(`TAB_ASSETS: ${(e as Error).message}`); }
 if (adminKeySha256 !== null && !/^[0-9a-f]{64}$/.test(adminKeySha256)) fail('TAB_ADMIN_KEY_SHA256 must be 64 lowercase hex chars (node src/main.ts --hash-key <key>)');
@@ -98,10 +104,10 @@ const svc = new TabService({
   store, ledger,
   chain: new GrpcChainReader(node, idps, 60_000, assets),
   registry: new CachedRegistry(new GrpcRegistry(node, registryAddr), 60_000),
-  notifier: new HttpNotifier(),
+  notifier: new HttpNotifier(5000, { allowLoopback: allowLoopbackWebhooks }),
   settler: new ExactSettler({ sponsor, chaos: chaos as 'exit_after_submit' | undefined }),
   now: Date.now,
-  config: { ...DEFAULT_SERVICE_CONFIG, maxOwnerExposure, assets: Object.keys(assets), network: TESTNET.caip2 },
+  config: { ...DEFAULT_SERVICE_CONFIG, maxOwnerExposure, assets: Object.keys(assets), allowLoopbackWebhooks, network: TESTNET.caip2 },
 });
 
 const supported = {
@@ -138,6 +144,6 @@ if (sellersFile) {
   }, 10_000).unref();
 }
 
-createServer(svc, supported, { log, sellers: () => sellers, adminKeySha256, rateStore: store }).listen(port, host, () => {
+createServer(svc, supported, { log, sellers: () => sellers, adminKeySha256, rateStore: store, trustProxy }).listen(port, host, () => {
   log(`tab facilitator on http://${host}:${port} ledger ${ledgerArg} registry ${registryArg} operator ${operator.address} sponsor ${sponsor.address} sellers ${sellers ? sellers.map((s) => s.name).join(',') : 'open (loopback only)'}${chaos ? ` CHAOS=${chaos}` : ''}`);
 });

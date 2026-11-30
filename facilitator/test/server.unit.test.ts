@@ -161,3 +161,17 @@ test('D-034: a durable rate store is used when given', async () => {
 });
 
 test.after(() => { server.close(); locked.close(); });
+
+test('rate limits behind a reverse proxy: the client is X-Forwarded-For, but only from a loopback peer and only with trustProxy', async () => {
+  for (const trustProxy of [true, false]) {
+    const hits: string[] = [];
+    const srv = createServer(svc, {}, { trustProxy, rateStore: { rateTake: (k) => (hits.push(k), 0) } });
+    await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+    const u = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/tabs`;
+    await fetch(u, { method: 'POST', headers: { 'x-forwarded-for': '203.0.113.9, 10.0.0.1' }, body: JSON.stringify({ agent: 'ag', payTo: 'x' }) });
+    await fetch(u, { method: 'POST', headers: { 'x-forwarded-for': 'not-an-ip' }, body: JSON.stringify({ agent: 'ag', payTo: 'x' }) });
+    const clients = hits.filter((h) => h.startsWith('client:'));
+    assert.deepEqual(clients, trustProxy ? ['client:203.0.113.9', 'client:127.0.0.1'] : ['client:127.0.0.1', 'client:127.0.0.1']);
+    srv.close();
+  }
+});

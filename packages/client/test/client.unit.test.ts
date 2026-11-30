@@ -7,14 +7,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { TabClient, tabFetch, voucherText } from '../src/client.ts';
+import { TabClient, openText, tabFetch, voucherText } from '../src/client.ts';
 import { TabSeller } from '../../../demo/seller/src/tabSeller.ts';
 import { createServer } from '../../../facilitator/src/server.ts';
 import { DEFAULT_SERVICE_CONFIG, TabService } from '../../../facilitator/src/service.ts';
 import { TabStore } from '../../../facilitator/src/store.ts';
 import { quoteFee } from '../../../facilitator/src/settlement.ts';
 import { atomic } from '../../../facilitator/src/amount.ts';
-import { voucherMessage } from '../../../facilitator/src/voucher.ts';
+import { openMessage, voucherMessage } from '../../../facilitator/src/voucher.ts';
 
 // The facilitator's own SDK copy: account keys passed to its verifier must come from it (AGENT.md).
 const FacSdk = await import(new URL('../../../facilitator/node_modules/@concordium/web-sdk/lib/esm/index.js', import.meta.url).href);
@@ -54,7 +54,7 @@ const svc = new TabService({
   now: () => now,
   config: { ...DEFAULT_SERVICE_CONFIG, network: NET },
 });
-const fac = createServer(svc, {});
+const fac = createServer(svc, { kinds: [{ x402Version: 2, scheme: 'batch-settlement', network: NET, extra: { ledger: '13057,0' } }] });
 await new Promise<void>((r) => fac.listen(0, '127.0.0.1', r));
 const FAC = `http://127.0.0.1:${(fac.address() as AddressInfo).port}`;
 
@@ -71,13 +71,18 @@ const SELLER = `http://127.0.0.1:${(seller.address() as AddressInfo).port}`;
 
 const fakeExact = { createPaymentPayload: async (_v: number, req: any) => ({ x402Version: 2, payload: { amount: req.amount, payer: fx.agent } }) };
 
+test('the client signs exactly the open terms the facilitator rebuilds', () => {
+  const o = { network: NET, ledger: '13057,0', agent: fx.agent, agentToken: '42', payTo: fx.seller, asset: 'CCD', limit: '100000000', dueInSeconds: 3600, graceSeconds: 600, notifyUrl: 'https://agent.example/hook', rolloverFrom: '', openKey: 'k0123456789', expiry: 1_800_000_300 };
+  assert.equal(openText(o), openMessage(o));
+});
+
 test('the client signs exactly the text the facilitator verifies', () => {
   const v = { network: NET, ledger: '13057,0', tabId: 'ab'.repeat(16), agent: fx.agent, payTo: fx.seller, asset: 'CCD', seq: 3, cumulativeAmount: '42', expiry: 1_900_000_000 };
   assert.equal(voucherText(v), voucherMessage({ ...v, cumulativeAmount: atomic(42n) }));
 });
 
 test('tabFetch: a 402 from the seller opens a tab, is paid with a voucher, and the facilitator accepts it', async () => {
-  const c = new TabClient({ facilitator: FAC, agent, agentTokenId: '42', exact: fakeExact });
+  const c = new TabClient({ facilitator: FAC, agent, agentTokenId: '42', now: () => now, exact: fakeExact });
   for (let i = 1; i <= 3; i++) {
     const r = await tabFetch(c, `${SELLER}/search`, {}, { limit: '100000000', dueInSeconds: 3600, graceSeconds: 600 });
     assert.equal(r.status, 200);
@@ -90,7 +95,7 @@ test('tabFetch: a 402 from the seller opens a tab, is paid with a voucher, and t
 });
 
 test('settle: one transfer for the total; the tab closes', async () => {
-  const c = new TabClient({ facilitator: FAC, agent, agentTokenId: '42', exact: fakeExact });
+  const c = new TabClient({ facilitator: FAC, agent, agentTokenId: '42', now: () => now, exact: fakeExact });
   await c.open({ payTo: fx.seller, limit: '100000000', dueInSeconds: 3600, graceSeconds: 600 });
   for (let i = 0; i < 90; i++) {
     const w = await c.voucher(PRICE);
@@ -104,7 +109,7 @@ test('settle: one transfer for the total; the tab closes', async () => {
 });
 
 test('sync: a voucher signed for a call that never reached the facilitator is not charged in the next one', async () => {
-  const c = new TabClient({ facilitator: FAC, agent, agentTokenId: '42', exact: fakeExact });
+  const c = new TabClient({ facilitator: FAC, agent, agentTokenId: '42', now: () => now, exact: fakeExact });
   await c.open({ payTo: fx.seller, limit: '100000000', dueInSeconds: 3600, graceSeconds: 600 });
   assert.equal((await svc.verify({ tabId: c.tabId!, price: PRICE.toString(), voucher: await c.voucher(PRICE) })).isValid, true);
   await c.voucher(PRICE); // the call failed before the seller forwarded it
@@ -117,7 +122,7 @@ test('sync: a voucher signed for a call that never reached the facilitator is no
 });
 
 test('errors from the facilitator surface with their code', async () => {
-  const c = new TabClient({ facilitator: FAC, agent, agentTokenId: '42' });
+  const c = new TabClient({ facilitator: FAC, agent, agentTokenId: '42', now: () => now });
   await assert.rejects(c.open({ payTo: fx.agent, limit: '100000000' }), (e: any) => e.code === 'bad_request' && e.status === 400);
   await assert.rejects(c.voucher(1n), /open a tab first/);
   assert.throws(() => new TabClient({ facilitator: FAC, agent }), /agentTokenId/);

@@ -23,6 +23,7 @@ The registry was planned as an MCP lookup (`SKILLS.md`), which adds a hosted ser
 ## Decision: the checks at `POST /tabs`, in order
 | # | Check | Source | Refusal |
 |---|---|---|---|
+| 0 | The request is signed by the agent over the open terms (x402-tab-open/1), unexpired (≤ 600 s), with an `openKey` so a replay returns the same tab. Without it anyone could open tabs in an agent's name and use up its owner's credit (30 Nov) | agent's keys on chain | 401 `open_not_signed`, `open_authorization_expired` |
 | 1 | The request names a token (`agentTokenId`) or a badge (`agentBadge`, the Base58Check CIS-2 token address) on the configured registry | request | 400 `bad_request` |
 | 2 | `agentOf(token)` on the CIS-8004 contract, decoded with the schema embedded in the registry's own module. Not found → refuse. Status must be `Active` | chain (registry `12802,0`) | 403 `agent_not_registered`, `agent_revoked`; 503 `registry_unavailable` |
 | 3 | The signing account is the token's `agentWallet` (the agent has its own account) or its owner (the agent signs with the owner's key, D-017) | registry record | 403 `agent_not_bound` |

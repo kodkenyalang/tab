@@ -22,6 +22,10 @@ Give the seller the key itself, and put the printed hash in the file. Without `T
 
 ### TLS
 The facilitator speaks HTTP. In front of it, terminate TLS at a reverse proxy on the same host, for example Caddy: `tab.example.org { reverse_proxy 127.0.0.1:4020 }`, and keep `TAB_HOST=127.0.0.1`. A non-loopback `TAB_HOST` still needs `TAB_SELLER_KEYS`.
+Set `TAB_TRUST_PROXY=1` behind such a proxy: every connection then comes from 127.0.0.1, and without it the per-client rate limit would be one limit for everybody. With it, a loopback connection's client is the first `X-Forwarded-For` address (never trusted from any other peer).
+
+### Webhooks
+Agents may give a `notifyUrl`. The facilitator calls only https URLs on public hosts, and checks every address the name resolves to at connect time, so a tab cannot make it call its own network (for example a proxy's admin API on 127.0.0.1). For a local demo with a webhook on this machine, set `TAB_ALLOW_LOOPBACK_WEBHOOKS=1`; never on a shared host.
 
 ### Assets
 `TAB_ASSETS=CCD` by default. A euro-pegged token can be added as `TAB_ASSETS=CCD,EURQ:eur:6` (D-023); its minimum settlement is priced from the chain's euro rate and 800 energy.

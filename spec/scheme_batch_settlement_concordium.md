@@ -21,7 +21,7 @@ Why it exists: one sponsored transfer costs 635 energy (about €0.0127 on 13 No
 | Ledger contract (`tab-ledger`) | tab terms, the agent token, the latest recorded voucher | re-verifies vouchers on chain, decides delinquency by block time |
 
 ## Lifecycle
-1. **Open.** The client asks the facilitator for a tab with one seller (`POST /tabs`): its account, its registry token (or badge), the seller's account, a limit and a period. The facilitator checks eligibility (Verification §1) and writes the terms to the ledger (`openTab`).
+1. **Open.** The client asks the facilitator for a tab with one seller (`POST /tabs`): its account, its registry token (or badge), the seller's account, a limit and a period, signed with its account keys (Open authorization, below). The facilitator checks eligibility (Verification §1) and writes the terms to the ledger (`openTab`).
 2. **Commit.** Each paid request carries a voucher with a higher `seq` and a running total raised by at least the price. The seller calls `/verify` before serving and `/settle` after; the voucher is stored at `/settle`.
 3. **Accumulate.** The facilitator keeps the latest stored voucher per tab. Only the highest one matters: it proves the whole debt.
 4. **Redeem.** From the due date no new credit is given. The client signs one sponsored `exact` transfer of the outstanding total to the seller; the facilitator adds the sponsor signature and submits it. Done at finality.
@@ -84,10 +84,31 @@ expiry:<expiry>
 ```
 It is signed with the agent account's own keys using Concordium's message-signing framing: `sha256(agent address (32 bytes) ‖ 8 zero bytes ‖ text)`. That is the framing of `signMessage` in `@concordium/web-sdk` and the Concordium wallets. The 8 zero bytes sit where a transaction carries its nonce; account nonces start at 1, so a voucher can never be read as a transaction. The verifier rebuilds the text from its own state; it never trusts a text sent on the wire.
 
+### Open authorization
+`POST /tabs` carries `openKey` (8–64 of `A-Za-z0-9_-`) and `authorization: { expiry, signature }`. The agent signs this text with its account keys, using the same message framing as a voucher:
+```
+x402-tab-open/1
+network:<network>
+ledger:<index>,<subindex>
+agent:<agent>
+agentToken:<token id, decimal>
+payTo:<payTo>
+asset:<asset>
+limit:<limit>
+dueInSeconds:<n>
+graceSeconds:<n>
+notifyUrl:<normalised URL, or empty>
+rolloverFrom:<old tab id, or empty>
+openKey:<openKey>
+expiry:<unix seconds>
+```
+The facilitator rebuilds the text from the request and its own network and ledger. `expiry` must be in the future and at most 600 s ahead; a replay with the same `openKey` returns the tab already opened. Refusals: `open_not_signed`, `open_authorization_expired`.
+
 ## Verification (requirement 2)
 
 ### 1. At tab open
 In order; any read error refuses credit.
+0. The request is signed by the agent (Open authorization): checked before any registry read or fee, so nobody can open a tab in another agent's name and use up its owner's credit or the facilitator's fees.
 1. `agentOf(token)` on the CIS-8004 registry contract, decoded with the schema embedded in the registry module: the agent exists and is `Active`.
 2. The signing account is the token's `agent_wallet` or its `owner_account`.
 3. The identity checked is the registry owner's, never a value from the request.
@@ -166,13 +187,14 @@ The facilitator is trusted to: report settlements honestly (`recordSettlement` i
 |---|---|
 | Voucher | `wrong_network` `wrong_ledger` `wrong_tab` `wrong_agent` `wrong_pay_to` `wrong_asset` `voucher_expired` `voucher_expiry_too_soon` `voucher_stale` `seq_conflict` `amount_decreased` `amount_insufficient` `tab_exhausted` `wrong_signer` `invalid_signature` `voucher_pending` `voucher_already_used` |
 | Tab | `unknown_tab` `tab_not_open` `tab_due` |
-| Agent and owner (open) | `agent_not_registered` `agent_revoked` `agent_not_bound` `owner_mismatch` `agent_delinquent` `owner_exposure_exceeded` `owner_not_eligible` `limit_below_minimum` `limit_too_high` |
+| Agent and owner (open) | `open_not_signed` `open_authorization_expired` `agent_not_registered` `agent_revoked` `agent_not_bound` `owner_mismatch` `agent_delinquent` `owner_exposure_exceeded` `owner_not_eligible` `limit_below_minimum` `limit_too_high` |
 | Request | `dynamic_pricing_unsupported` `unsupported_scheme` `unsupported_asset` `unauthorized` `wrong_seller` `unknown_seller` `rate_limited` |
 | Availability (retry) | `chain_unavailable` `registry_unavailable` `open_pending` |
 
 ## Security considerations
 - The facilitator's sponsor key pays fees only and holds a small balance; it never holds user funds. Operator, sponsor, seller and agent keys are separate.
-- `/verify`, `/settle` and `/tabs/:id/record` need the API key of the tab's own seller; tab opens are rate-limited per agent and per client and only for configured sellers, since each `openTab` costs the operator a fee.
+- `/verify`, `/settle` and `/tabs/:id/record` need the API key of the tab's own seller. Tab opens need the agent's signature, are rate-limited per agent and per client, and go only to configured sellers, since each `openTab` costs the operator a fee and uses the owner's credit.
+- Webhook URLs come from whoever opens a tab, so the facilitator only calls https URLs whose host, and every address it resolves to, is public: never loopback, private, link-local or otherwise internal (no SSRF into the facilitator's own network).
 - A compromised agent can lose at most its tab limit with one seller, and the owner's cap across the facilitator.
 - The registry is read from the contract, not from an indexer or hosted service.
 
@@ -194,3 +216,4 @@ Sponsored CCD transfer: 635 energy, about 6 s to finality. 300 vouchers settled 
 |---|---|---|
 | draft 1 | 2026-11-27 | First draft |
 | draft 2 | 2026-11-29 | The ledger checks the registry binding on chain; PLT energy measured |
+| draft 3 | 2026-11-30 | Open authorization signed by the agent; webhook targets restricted to public hosts |

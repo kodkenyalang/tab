@@ -21,7 +21,7 @@ import { checkAgent, parseAgentRef, type AgentRefusal, type Registry } from './r
 import { assertLimitCoversMinimum, decideSettlement, type FeeQuote, type SettleDecision } from './settlement.ts';
 import type { TabRecord, TabStatus, TabStore } from './store.ts';
 import {
-  applyVoucher, fromWire, signedByAgent, toWire, verifyVoucher, voucherMessage, type AccountKeys, type SignedVoucher, type TabTerms, type VoucherRefusal,
+  applyVoucher, fromWire, openSignedByAgent, parseSignature, signedByAgent, toWire, verifyVoucher, voucherMessage, type AccountKeys, type SignedVoucher, type TabTerms, type VoucherRefusal,
 } from './voucher.ts';
 import type { LiveVerdict, TxFacts } from './chain.ts';
 
@@ -58,6 +58,10 @@ export type ServiceConfig = {
   /** Extra time a voucher must stay valid after due + grace, so it can be recorded at delinquency. */
   voucherExpiryMarginSeconds: number;
   assets: readonly string[];
+  /** Opening a tab needs the agent's signature over the terms (x402-tab-open/1). Default true. */
+  requireSignedOpen: boolean;
+  /** Accept http webhooks on 127.0.0.1 / ::1 (local demos only). Default false (SSRF, 30 Nov). */
+  allowLoopbackWebhooks: boolean;
 };
 
 export const DEFAULT_SERVICE_CONFIG: Omit<ServiceConfig, 'network'> = {
@@ -70,7 +74,12 @@ export const DEFAULT_SERVICE_CONFIG: Omit<ServiceConfig, 'network'> = {
   minGraceSeconds: 60,
   voucherExpiryMarginSeconds: 3600,
   assets: ['CCD'],
+  requireSignedOpen: true,
+  allowLoopbackWebhooks: false,
 };
+
+/** Longest an open authorization may live: the same 10 minutes as a signed Concordium transaction. */
+export const OPEN_AUTH_MAX_SECONDS = 600;
 
 export type Deps = {
   store: TabStore; chain: ChainReader; registry: Registry; ledger: Ledger; settler: Settler;
@@ -115,6 +124,12 @@ export type OpenRequest = {
   rolloverFrom?: string;
   tabId?: string;
   carryVoucher?: unknown;
+  /**
+   * The agent's signature over the open terms (voucher.ts `openMessage`, x402-tab-open/1), with the
+   * expiry it signed. Required unless the service runs with `requireSignedOpen: false`. Without it,
+   * anyone could open tabs in an agent's name, using up its owner's credit and the operator's fees.
+   */
+  authorization?: { expiry?: unknown; signature?: unknown };
 };
 
 export type VerifyRequest = {
@@ -280,12 +295,32 @@ export class TabService {
     if (req.agent === req.payTo) throw new TabError(400, 'bad_request', 'agent and payTo must differ');
     let notifyUrl: string | null = null;
     if (req.notifyUrl !== undefined) {
-      try { notifyUrl = checkNotifyUrl(req.notifyUrl); } catch (e) { throw new TabError(400, 'bad_request', (e as Error).message); }
+      try { notifyUrl = checkNotifyUrl(req.notifyUrl, { allowLoopback: c.allowLoopbackWebhooks }); } catch (e) { throw new TabError(400, 'bad_request', (e as Error).message); }
     }
 
     // Agent: registered, Active, and bound to the signing account (D-026). The owner comes from the registry.
     let agentToken: bigint;
     try { agentToken = parseAgentRef(req, this.d.registry.address); } catch (e) { throw new TabError(400, 'bad_request', (e as Error).message); }
+
+    // Only the agent may open a tab in its name: checked before any registry read or fee.
+    if (c.requireSignedOpen) {
+      if (req.openKey === undefined) throw new TabError(400, 'bad_request', 'openKey is required (it is part of the signed open terms)');
+      const exp = req.authorization?.expiry;
+      const nowS = Math.floor(this.d.now() / 1000);
+      if (!Number.isSafeInteger(exp)) throw new TabError(401, 'open_not_signed', 'authorization { expiry, signature } signed by the agent is required (x402-tab-open/1)');
+      if ((exp as number) <= nowS) throw new TabError(401, 'open_authorization_expired', 'the signed open terms have expired; sign again');
+      if ((exp as number) > nowS + OPEN_AUTH_MAX_SECONDS) throw new TabError(400, 'bad_request', `authorization expiry must be at most ${OPEN_AUTH_MAX_SECONDS} s ahead`);
+      let signature;
+      try { signature = parseSignature(req.authorization?.signature); } catch (e) { throw new TabError(400, 'bad_request', `authorization.signature: ${(e as Error).message}`); }
+      let keys: AccountKeys;
+      try { keys = await this.d.chain.accountKeys(req.agent); } catch (e) { throw new TabError(503, 'chain_unavailable', `cannot read the agent's keys: ${(e as Error).message}`); }
+      const terms = {
+        network: c.network, ledger: this.d.ledger.address, agent: req.agent, agentToken: agentToken.toString(), payTo: req.payTo, asset,
+        limit: limit.toString(), dueInSeconds: dueIn, graceSeconds: grace, notifyUrl: notifyUrl ?? '', rolloverFrom: typeof req.rolloverFrom === 'string' ? req.rolloverFrom : '',
+        openKey: req.openKey, expiry: exp as number,
+      };
+      if (!(await openSignedByAgent(terms, signature, keys))) throw new TabError(401, 'open_not_signed', "the open terms are not signed by the agent account's keys");
+    }
     let reg;
     try { reg = await this.d.registry.agent(agentToken); } catch (e) {
       throw new TabError(503, 'registry_unavailable', `cannot read agent ${agentToken} from registry ${this.d.registry.address}: ${(e as Error).message}`);
@@ -628,7 +663,8 @@ export class TabService {
       });
       if (res.success) {
         this.finalizeSettlement(r, res.transaction);
-        if (r.status === 'recording') await this.recordLateSettlement(r).catch(() => undefined); // the scheduler retries
+        // finalizeSettlement moves the status on; re-read it (the type checker cannot see the mutation).
+        if ((r.status as TabStatus) === 'recording') await this.recordLateSettlement(r).catch(() => undefined); // the scheduler retries
         return { success: true, transaction: res.transaction, state: 'finalized', tab: this.summary(r) };
       }
       if (r.settlement.txHash) {
@@ -748,7 +784,7 @@ export class TabService {
         this.d.store.save({ ...r, updatedAt: t }, { at: t, type: 'resolved', data: { outcome: 'paid', txHash, recorded: r.settlement?.txHash } });
         r.status = 'settling';
         this.finalizeSettlement(r, txHash);
-        if (r.status === 'recording') await this.recordLateSettlement(r).catch(() => undefined);
+        if ((r.status as TabStatus) === 'recording') await this.recordLateSettlement(r).catch(() => undefined);
       } else {
         if (tx.sender !== r.agent) throw new TabError(409, 'not_the_agents', `transaction ${txHash} was not sent by the agent ${r.agent}`, { tx });
         if (isOurTransfer) throw new TabError(409, 'is_the_settlement', `transaction ${txHash} is the settlement itself; resolve as paid`, { tx });

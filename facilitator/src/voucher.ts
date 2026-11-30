@@ -104,8 +104,14 @@ export function fromWire(w: any): SignedVoucher {
     seq: x.seq, cumulativeAmount: atomic(x.cumulativeAmount), expiry: x.expiry,
   };
   assertFields(voucher);
+  return { voucher, signature: parseSignature(w.signature) };
+}
+
+/** Parse an untrusted signature map (credential index -> key index -> 128 hex). Throws on anything else. */
+export function parseSignature(raw: unknown): VoucherSignature {
+  if (!raw || typeof raw !== 'object') throw new Error('signature malformed');
   const signature: VoucherSignature = {};
-  for (const [ci, keys] of Object.entries(w.signature)) {
+  for (const [ci, keys] of Object.entries(raw as object)) {
     if (!/^\d{1,3}$/.test(ci) || !keys || typeof keys !== 'object') throw new Error('signature malformed');
     signature[Number(ci)] = {};
     for (const [ki, sig] of Object.entries(keys as object)) {
@@ -113,7 +119,45 @@ export function fromWire(w: any): SignedVoucher {
       signature[Number(ci)][Number(ki)] = sig;
     }
   }
-  return { voucher, signature };
+  if (!Object.keys(signature).length) throw new Error('signature malformed');
+  return signature;
+}
+
+// ---------------------------------------------------------------- open authorization
+// Opening a tab spends the owner's credit exposure and the operator's openTab fee, so only the
+// agent may ask for it: it signs this text with its account keys (same framing as a voucher). The
+// facilitator rebuilds the text from the request and its own network and ledger. `openKey` makes a
+// replay return the same tab; `expiry` (at most 10 minutes ahead) bounds how long a signature lives.
+export const OPEN_TAG = 'x402-tab-open/1';
+
+export type OpenTerms = {
+  network: string; ledger: string; agent: string; agentToken: string; payTo: string; asset: string;
+  limit: string; dueInSeconds: number; graceSeconds: number; notifyUrl: string; rolloverFrom: string; openKey: string; expiry: number;
+};
+
+/** The exact text the agent signs to open a tab. One field per line, fixed order, no trailing newline. */
+export function openMessage(o: OpenTerms): string {
+  for (const v of Object.values(o)) if (typeof v === 'string' && /[\n\r]/.test(v)) throw new Error('open terms must not contain line breaks');
+  return [
+    OPEN_TAG, `network:${o.network}`, `ledger:${o.ledger}`, `agent:${o.agent}`, `agentToken:${o.agentToken}`, `payTo:${o.payTo}`,
+    `asset:${o.asset}`, `limit:${o.limit}`, `dueInSeconds:${o.dueInSeconds}`, `graceSeconds:${o.graceSeconds}`,
+    `notifyUrl:${o.notifyUrl}`, `rolloverFrom:${o.rolloverFrom}`, `openKey:${o.openKey}`, `expiry:${o.expiry}`,
+  ].join('\n');
+}
+
+/** Agent side: sign the open terms. */
+export async function signOpen(o: OpenTerms, signer: AccountSigner): Promise<VoucherSignature> {
+  return (await signMessage(AccountAddress.fromBase58(o.agent), openMessage(o), signer)) as VoucherSignature;
+}
+
+/** True only if the agent account's keys signed exactly these terms. Never throws (fails closed). */
+export async function openSignedByAgent(o: OpenTerms, signature: VoucherSignature, agentKeys: AccountKeys): Promise<boolean> {
+  try {
+    if (agentKeys.accountAddress.address !== o.agent) return false;
+    return await verifyMessageSignature(openMessage(o), signature, agentKeys);
+  } catch {
+    return false;
+  }
 }
 
 /** What the facilitator remembers about a tab. */

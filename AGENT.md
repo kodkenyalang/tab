@@ -32,6 +32,7 @@ Operating guide for any AI agent (or human) working in this repo. Read `BRIEF.md
 | D-013 probe (on or after 1 Dec) | `cd spikes && node d013_lapsed_probe.mjs --send` |
 | Agent client tests | `cd packages/client && npm test` |
 | Demo end to end, offline (agent → seller → facilitator) | `cd demo && npm test` |
+| CI (every push and PR) | `.github/workflows/ci.yml`: Node suites, audit, contract tests, release checksums; live testnet reads informational |
 | Explorer: test, build, deploy (Vercel, read only) | `cd explorer && npm test`; `npx vercel build --prod && npx vercel deploy --prebuilt --prod` (`explorer/README.md`) |
 | Demo on testnet | `demo/README.md` |
 | Register the demo agent in CIS-8004 testnet | `cd spikes && node register_agent.mjs` (read-only), `--send` to register |

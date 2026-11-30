@@ -6,6 +6,20 @@ Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Security**. Include 
 
 ## [Unreleased]
 
+### 30 Nov 2026: review fixes, CI
+#### Security
+- **Signed opens (D-041).** `POST /tabs` needs the agent's signature over the open terms (`x402-tab-open/1`) and an `openKey`; refusals `open_not_signed`, `open_authorization_expired`. Before, anyone could open tabs in an agent's name and exhaust its owner's credit cap. `TabClient` signs (it reads network and ledger from `GET /supported`). Breaking for callers of `POST /tabs` that do not use the client.
+- **Webhook SSRF closed (D-042).** https to public hosts only, resolved addresses checked at connect time; loopback only with `TAB_ALLOW_LOOPBACK_WEBHOOKS=1`.
+- `uuid` overridden to 11.1.1 (npm audit: 0 vulnerabilities).
+
+#### Fixed
+- Per-client rate limit behind a reverse proxy (`TAB_TRUST_PROXY=1`, D-043).
+
+#### Added
+- CI: `.github/workflows/ci.yml` (D-044).
+
+Tests: facilitator 163 unit (was 157), client 6, demo 6, explorer 3, contract 20.
+
 ### 29 Nov 2026: explorer on Vercel, the chain checks the registry, remaining debt
 #### Added
 - **`explorer/`, deployed to Vercel: https://tab-explorer-iota.vercel.app.** Read-only, testnet, no keys. Functions bundle the facilitator's own modules: `/api/status`, `/api/ledger` (every tab on a ledger rebuilt from its events), `/api/tab` (`viewTab`), `/api/agent` (the registry check, live; `raw=1` adds the contract's bytes), `/api/registry-schema`. 3 tests (CCDScan live). Vercel reaches the node over gRPC, which made it the instrument for `docs/genchi-2026-11-29.md`.

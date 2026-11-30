@@ -13,7 +13,7 @@
 // The voucher text is rebuilt here from the same fields, in the same order, as the facilitator's
 // `voucherMessage` (facilitator/src/voucher.ts, format x402-tab-voucher/2). test/client.unit.test.ts
 // checks every voucher this file signs with the facilitator's own verifier, so the two cannot drift.
-import { AccountAddress, buildBasicAccountSigner, signMessage, type AccountSigner } from '@concordium/web-sdk';
+import { AccountAddress, buildBasicAccountSigner, signMessage, tokenAddressFromBase58, type AccountSigner } from '@concordium/web-sdk';
 import { ExactConcordiumScheme } from '@x402/concordium/exact/client';
 
 export const VOUCHER_TAG = 'x402-tab-voucher/2';
@@ -41,6 +41,20 @@ export async function signWireVoucher(v: WireVoucher['voucher'], agent: AgentKey
  * The agent account: its address and either a signer or the raw ed25519 key (hex). Pass `signKey`
  * from code that loads its own copy of the SDK: SDK objects do not cross copies (AGENT.md).
  */
+/** The open terms an agent signs (x402-tab-open/1). Same lines, same order as `openMessage` in facilitator/src/voucher.ts. */
+export const OPEN_TAG = 'x402-tab-open/1';
+export type OpenTerms = {
+  network: string; ledger: string; agent: string; agentToken: string; payTo: string; asset: string;
+  limit: string; dueInSeconds: number; graceSeconds: number; notifyUrl: string; rolloverFrom: string; openKey: string; expiry: number;
+};
+export function openText(o: OpenTerms): string {
+  return [
+    OPEN_TAG, `network:${o.network}`, `ledger:${o.ledger}`, `agent:${o.agent}`, `agentToken:${o.agentToken}`, `payTo:${o.payTo}`,
+    `asset:${o.asset}`, `limit:${o.limit}`, `dueInSeconds:${o.dueInSeconds}`, `graceSeconds:${o.graceSeconds}`,
+    `notifyUrl:${o.notifyUrl}`, `rolloverFrom:${o.rolloverFrom}`, `openKey:${o.openKey}`, `expiry:${o.expiry}`,
+  ].join('\n');
+}
+
 export type AgentKeys = { address: string; signer?: AccountSigner; signKey?: string };
 const signerOf = (a: AgentKeys): AccountSigner => {
   if (a.signer) return a.signer;
@@ -79,6 +93,14 @@ export type TabClientOptions = {
   agentTokenId?: string;
   agentBadge?: string;
   fetch?: typeof fetch;
+  /** The facilitator's network and ledger, for signing opens. Default: read once from its GET /supported. */
+  network?: string;
+  ledger?: string;
+  /** The facilitator's defaults, used when an open does not name them (must match its config). */
+  defaultDueSeconds?: number;
+  defaultGraceSeconds?: number;
+  /** Clock for the open authorization's expiry (unix ms). Default Date.now; the 300 s expiry tolerates that much skew. */
+  now?: () => number;
   /** Builds the signed exact transfer. Default: @x402/concordium's client, which reads the nonce from a testnet node. */
   exact?: { createPaymentPayload(x402Version: number, requirements: any): Promise<any> };
 };
@@ -111,9 +133,47 @@ export class TabClient {
 
   private ref() { return this.o.agentBadge ? { agentBadge: this.o.agentBadge } : { agentTokenId: this.o.agentTokenId }; }
 
+  private where: Promise<{ network: string; ledger: string }> | null = null;
+  /** Network and ledger of the facilitator: from the options, or its GET /supported (read once). */
+  private facilitatorTerms(): Promise<{ network: string; ledger: string }> {
+    if (this.o.network && this.o.ledger) return Promise.resolve({ network: this.o.network, ledger: this.o.ledger });
+    this.where ??= this.call('GET', '/supported').then((s) => {
+      const k = (s?.kinds ?? []).find((x: any) => x?.scheme === 'batch-settlement');
+      if (!k?.network || !k?.extra?.ledger) throw new Error('the facilitator does not name its network and ledger in GET /supported');
+      return { network: k.network as string, ledger: k.extra.ledger as string };
+    }).catch((e) => { this.where = null; throw e; });
+    return this.where;
+  }
+
+  private tokenId(): string {
+    if (this.o.agentTokenId) return this.o.agentTokenId;
+    const t = tokenAddressFromBase58(this.o.agentBadge!);
+    return Buffer.from(t.id, 'hex').readBigUInt64LE(0).toString();
+  }
+
+  /**
+   * The request body for POST /tabs, signed by the agent (x402-tab-open/1): only the agent can open
+   * a tab in its name. `openKey` (random if not given) makes a retry return the same tab.
+   */
+  private async signedOpen(opts: OpenOptions, extra: { rolloverFrom?: string } = {}) {
+    const { network, ledger } = await this.facilitatorTerms();
+    const openKey = opts.openKey ?? `k${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString('hex')}`;
+    const expiry = Math.floor((this.o.now ?? Date.now)() / 1000) + 300;
+    const terms: OpenTerms = {
+      network, ledger, agent: this.o.agent.address, agentToken: this.tokenId(), payTo: opts.payTo, asset: opts.asset ?? 'CCD', limit: opts.limit,
+      dueInSeconds: opts.dueInSeconds ?? this.o.defaultDueSeconds ?? 24 * 3600, graceSeconds: opts.graceSeconds ?? this.o.defaultGraceSeconds ?? 72 * 3600,
+      notifyUrl: opts.notifyUrl ? new URL(opts.notifyUrl).toString() : '', rolloverFrom: extra.rolloverFrom ?? '', openKey, expiry,
+    };
+    const signature = await signMessage(AccountAddress.fromBase58(this.o.agent.address), openText(terms), signerOf(this.o.agent));
+    return {
+      agent: this.o.agent.address, ...this.ref(), ...opts, openKey, dueInSeconds: terms.dueInSeconds, graceSeconds: terms.graceSeconds,
+      ...(opts.notifyUrl ? { notifyUrl: terms.notifyUrl } : {}), authorization: { expiry, signature },
+    };
+  }
+
   /** Open a tab (or get the same one back for the same openKey). */
   async open(opts: OpenOptions): Promise<any> {
-    const r = await this.call('POST', '/tabs', { agent: this.o.agent.address, ...this.ref(), ...opts });
+    const r = await this.call('POST', '/tabs', await this.signedOpen(opts));
     this.adopt(r.voucherTemplate, r.tab);
     return r.tab;
   }
@@ -195,7 +255,7 @@ export class TabClient {
       seq: 1, cumulativeAmount: opts.carried.toString(), expiry: opts.expiry,
     }, this.o.agent);
     const { carried: _c, ledger: _l, network: _n, expiry: _e, ...rest } = opts;
-    const r = await this.call('POST', '/tabs', { agent: this.o.agent.address, ...this.ref(), ...rest, rolloverFrom: this.s.template.tabId, tabId, carryVoucher });
+    const r = await this.call('POST', '/tabs', { ...(await this.signedOpen(rest, { rolloverFrom: this.s.template.tabId })), rolloverFrom: this.s.template.tabId, tabId, carryVoucher });
     this.adopt(r.voucherTemplate, r.tab, carryVoucher);
     return r.tab;
   }

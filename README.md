@@ -365,12 +365,12 @@ Needs Node 22.18 or newer (it runs TypeScript directly; there is no build step).
 ```bash
 cd facilitator
 npm install
-npm test          # 157 unit tests + 11 live tests against Concordium testnet
+npm test          # 163 unit tests + 11 live tests against Concordium testnet
 npm run test:unit # offline only
 
 cd ../packages/client
 npm install
-npm test          # 5 tests against a real facilitator on fakes
+npm test          # 6 tests against a real facilitator on fakes
 
 cd ../../demo
 npm test          # 6 end-to-end tests: agent -> seller -> facilitator over HTTP
@@ -379,7 +379,7 @@ cd ../../explorer
 npm install && npm test   # 3 tests of the explorer functions (CCDScan live)
 ```
 
-Live tests skip themselves if the testnet node is unreachable.
+Live tests skip themselves if the testnet node is unreachable. CI (`.github/workflows/ci.yml`) runs all of these, the contract tests and a dependency audit on every push and pull request.
 
 The contract needs Rust and `cargo-concordium` 5.0.0. Install the release binary rather than building it (see "Contract toolchain" in [`AGENT.md`](AGENT.md)), then:
 

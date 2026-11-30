@@ -15,7 +15,7 @@ import type { Registry, RegistryAgent } from '../src/registry.ts';
 import { quoteFee } from '../src/settlement.ts';
 import { DEFAULT_SERVICE_CONFIG, TabError, TabService, type ChainReader, type TxStatus } from '../src/service.ts';
 import { TabStore } from '../src/store.ts';
-import { signVoucher, toWire, type AccountKeys, type SignedVoucher, type Voucher } from '../src/voucher.ts';
+import { signOpen, signVoucher, toWire, type AccountKeys, type SignedVoucher, type Voucher } from '../src/voucher.ts';
 
 const fx = JSON.parse(fs.readFileSync(new URL('./fixtures.testnet.json', import.meta.url), 'utf8'));
 const NET = 'ccd:4221332d34e1694168c2a0c0b3fd0f27';
@@ -162,8 +162,27 @@ function setup(opts: { eligible?: boolean; db?: string; config?: Partial<typeof 
 }
 
 type Env = ReturnType<typeof setup>;
+let openSeq = 0;
+/** The open terms an agent signs for this request (x402-tab-open/1), as the facilitator rebuilds them. */
+function openTerms(e: Env, req: any, expiry: number) {
+  let notifyUrl = '';
+  if (typeof req.notifyUrl === 'string') { try { notifyUrl = new URL(req.notifyUrl).toString(); } catch { notifyUrl = req.notifyUrl; } }
+  return {
+    network: NET, ledger: e.ledger.address, agent: req.agent, agentToken: String(req.agentTokenId ?? (req.agentBadge ? 42 : '')), payTo: req.payTo,
+    asset: req.asset ?? 'CCD', limit: String(req.limit), dueInSeconds: req.dueInSeconds ?? DEFAULT_SERVICE_CONFIG.defaultDueSeconds,
+    graceSeconds: req.graceSeconds ?? DEFAULT_SERVICE_CONFIG.defaultGraceSeconds, notifyUrl, rolloverFrom: req.rolloverFrom ?? '', openKey: req.openKey, expiry,
+  };
+}
+async function authorize(e: Env, req: any, over: Record<string, unknown> = {}) {
+  const expiry = Math.floor(e.clock.now() / 1000) + 300;
+  return { expiry, signature: await signOpen({ ...openTerms(e, req, expiry), ...over } as any, signer) };
+}
+/** Open a tab as the agent would: the request plus its signature over the open terms. */
 async function openTab(e: Env, extra: Record<string, unknown> = {}) {
-  return e.svc.open({ agent: fx.agent, agentTokenId: TOKEN.toString(), payTo: fx.seller, limit: LIMIT.toString(), dueInSeconds: 3600, graceSeconds: 600, ...extra });
+  const req: any = { agent: fx.agent, agentTokenId: TOKEN.toString(), payTo: fx.seller, limit: LIMIT.toString(), dueInSeconds: 3600, graceSeconds: 600, ...extra };
+  if (req.openKey === undefined) req.openKey = `open-key-${++openSeq}`;
+  if (req.authorization === undefined) req.authorization = await authorize(e, req);
+  return e.svc.open(req);
 }
 async function voucherFor(tpl: { network: string; ledger: string; tabId: string; agent: string; payTo: string; asset: string; minExpiry: number }, seq: number, total: bigint, over: Partial<Voucher> = {}) {
   const { minExpiry, ...base } = tpl;
@@ -503,12 +522,12 @@ test('exposure: one owner identity gets at most maxOwnerExposure across its tabs
 // ---------------------------------------------------------------- push channel and contact (D-022)
 test('notify: each settlement request is POSTed to the tab webhook; delivery is logged but is not contact', async () => {
   const e = setup();
-  const { tab, voucherTemplate: t } = await openTab(e, { notifyUrl: 'http://127.0.0.1:9/due' });
+  const { tab, voucherTemplate: t } = await openTab(e, { notifyUrl: 'https://agent.example/due' });
   await verify(e, tab.tabId, await voucherFor(t, 1, 90n * PRICE), 90n * PRICE);
   e.clock.advance(3600_000);
   await e.svc.tick();
   assert.equal(e.notifier.sent.length, 1);
-  assert.deepEqual(e.notifier.sent[0], { url: 'http://127.0.0.1:9/due', event: { type: 'tab_due', tabId: tab.tabId, attempt: 1, outstanding: '90000000', asset: 'CCD', dueAt: tab.dueAt, graceEndsAt: tab.dueAt + 600, settlementPath: `/tabs/${tab.tabId}/settlement` } });
+  assert.deepEqual(e.notifier.sent[0], { url: 'https://agent.example/due', event: { type: 'tab_due', tabId: tab.tabId, attempt: 1, outstanding: '90000000', asset: 'CCD', dueAt: tab.dueAt, graceEndsAt: tab.dueAt + 600, settlementPath: `/tabs/${tab.tabId}/settlement` } });
   e.notifier.ok = false;
   e.clock.advance(5 * 60_000);
   await e.svc.tick();
@@ -519,7 +538,7 @@ test('notify: each settlement request is POSTed to the tab webhook; delivery is 
 
 test('notify: the webhook must be https, or http on loopback, without credentials', async () => {
   const e = setup();
-  for (const bad of ['http://example.com/x', 'ftp://127.0.0.1/', 'https://u:p@example.com/', 'not a url']) {
+  for (const bad of ['http://example.com/x', 'ftp://127.0.0.1/', 'https://u:p@example.com/', 'not a url', 'http://127.0.0.1:2019/stop', 'https://169.254.169.254/latest']) {
     await assert.rejects(openTab(e, { notifyUrl: bad }), (err: TabError) => err.code === 'bad_request', bad);
   }
   assert.equal((await openTab(e, { notifyUrl: 'https://agent.example/hooks/tab' })).created, true);
@@ -777,6 +796,8 @@ test('chaos: with the node unreachable every path fails closed, nothing is accep
 
   const v = await verify(e, tab.tabId, await voucherFor(t, 2, 91n * PRICE));
   assert.equal(!v.isValid && v.invalidReason, 'chain_unavailable', 'no keys, no credit');
+  await assert.rejects(openTab(e), (err: TabError) => err.code === 'chain_unavailable' && /keys/.test(err.message), 'no keys, no signed open');
+  e.chain.accountKeys = async () => agentKeys; // the keys come back; the registry is still down
   await assert.rejects(openTab(e), (err: TabError) => err.code === 'registry_unavailable' && err.status === 503);
   e.registry.down = false;
   await assert.rejects(openTab(e), (err: TabError) => err.code === 'chain_unavailable', 'ledger record unreadable');
@@ -862,4 +883,41 @@ test('D-033: a held tab reopens only if the nonce went to another transaction of
   const s = await e.svc.resolveHeld(tabId, { outcome: 'not_sent', txHash: H('f') });
   assert.deepEqual([s.status, s.settlement?.state], ['open', 'failed']);
   await assert.rejects(e.svc.resolveHeld(tabId, { outcome: 'maybe', txHash: H('f') }), (err: TabError) => err.code === 'bad_request');
+});
+
+// ---------------------------------------------------------------- signed open (30 Nov)
+test('open: only the agent can open a tab in its name; the signature covers the terms; a replay returns the same tab', async () => {
+  const e = setup();
+  const base = { agent: fx.agent, agentTokenId: TOKEN.toString(), payTo: fx.seller, limit: LIMIT.toString(), dueInSeconds: 3600, graceSeconds: 600, openKey: 'signed-open-1' };
+  await assert.rejects(e.svc.open({ ...base }), (err: TabError) => err.code === 'open_not_signed' && err.status === 401, 'no authorization');
+  await assert.rejects(e.svc.open({ ...base, openKey: undefined, authorization: await authorize(e, base) }), (err: TabError) => err.code === 'bad_request' && /openKey/.test(err.message));
+  // Signed for a smaller limit, sent with a larger one: refused.
+  await assert.rejects(e.svc.open({ ...base, limit: (2n * LIMIT).toString(), authorization: await authorize(e, base) }), (err: TabError) => err.code === 'open_not_signed');
+  // Signed by someone else (the seller's key stands in for a stranger).
+  const stranger = buildBasicAccountSigner(keypair().signKey);
+  const expiry = Math.floor(e.clock.now() / 1000) + 300;
+  await assert.rejects(e.svc.open({ ...base, authorization: { expiry, signature: await signOpen(openTerms(e, base, expiry) as any, stranger) } }), (err: TabError) => err.code === 'open_not_signed');
+  // Too far ahead, and expired.
+  await assert.rejects(e.svc.open({ ...base, authorization: await authorize(e, base, { expiry: expiry + 3600 }) }), (err: TabError) => err.code === 'bad_request' || err.code === 'open_not_signed');
+  const auth = await authorize(e, base);
+  const r = await e.svc.open({ ...base, authorization: auth });
+  assert.equal(r.created, true);
+  const replay = await e.svc.open({ ...base, authorization: auth });
+  assert.deepEqual([replay.created, replay.tab.tabId], [false, r.tab.tabId], 'a replayed signed open returns the same tab, it opens nothing new');
+  e.clock.advance(301_000);
+  await assert.rejects(e.svc.open({ ...base, openKey: 'signed-open-2', authorization: auth }), (err: TabError) => err.code === 'open_authorization_expired');
+  assert.deepEqual(e.ledger.writes, ['openTab'], 'refused opens cost the operator nothing');
+});
+
+test('open: without requireSignedOpen (a closed deployment), an unsigned open still works', async () => {
+  const e = setup({ config: { requireSignedOpen: false } });
+  const r = await e.svc.open({ agent: fx.agent, agentTokenId: TOKEN.toString(), payTo: fx.seller, limit: LIMIT.toString(), dueInSeconds: 3600, graceSeconds: 600 });
+  assert.equal(r.created, true);
+});
+
+test('notify: loopback webhooks only when the operator turns them on (local demos)', async () => {
+  const off = setup();
+  await assert.rejects(openTab(off, { notifyUrl: 'http://127.0.0.1:9/due' }), (err: TabError) => err.code === 'bad_request' && /loopback/.test(err.message));
+  const on = setup({ config: { allowLoopbackWebhooks: true } });
+  assert.equal((await openTab(on, { notifyUrl: 'http://127.0.0.1:9/due' })).created, true);
 });

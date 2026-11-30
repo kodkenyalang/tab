@@ -140,7 +140,7 @@ function start() {
   proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/main.ts'], {
     cwd: new URL('../facilitator/', import.meta.url).pathname,
     env: {
-      ...process.env, TAB_LEDGER: ledgerArg, TAB_PORT: String(PORT), TAB_DB: new URL(`d026-${t0}.db`, RUN).pathname, TAB_TICK_MS: '2000', TAB_SELLER_KEYS: keysFile,
+      ...process.env, TAB_LEDGER: ledgerArg, TAB_PORT: String(PORT), TAB_DB: new URL(`d026-${t0}.db`, RUN).pathname, TAB_TICK_MS: '2000', TAB_SELLER_KEYS: keysFile, TAB_ALLOW_LOOPBACK_WEBHOOKS: '1',
       TAB_OPERATOR_KEY: new URL('.secrets/deployer.account.json', import.meta.url).pathname,
       TAB_SPONSOR_KEY: new URL('.secrets/sponsor.account.json', import.meta.url).pathname,
     },
@@ -182,7 +182,11 @@ try {
   expect('/supported names the ledger and the registry', [sup.body.kinds[0].extra.ledger, sup.body.kinds[0].extra.registry], [ledgerArg, REGISTRY]);
 
   const client = (opts = {}) => new TabClient({ facilitator: BASE, agent: { address: agent.address, signKey: agent.signKey }, agentTokenId: TOKEN, ...opts });
-  const nope = await call('POST', '/tabs', { agent: agent.address, agentTokenId: '18446744073709551000', payTo: seller.address, limit: '100000000' });
+  // Opens are signed by the agent (x402-tab-open/1), so refusals are asked through the client too.
+  const tryOpen = (c, opts) => c.open(opts).then((tab) => ({ status: 201, body: { tab } }), (e) => ({ status: e.status, body: e.body }));
+  const unsigned = await call('POST', '/tabs', { agent: agent.address, agentTokenId: TOKEN, payTo: seller.address, limit: '100000000', openKey: `d026-u-${t0}` });
+  expect('an open the agent did not sign is refused', [unsigned.status, unsigned.body.error], [401, 'open_not_signed']);
+  const nope = await tryOpen(client({ agentTokenId: '18446744073709551000' }), { payTo: seller.address, limit: '100000000' });
   expect('an unknown token gets no tab', [nope.status, nope.body.error], [403, 'agent_not_registered']);
   const stranger = await call('POST', '/tabs', { agent: agent.address, agentTokenId: TOKEN, payTo: sponsor.address, limit: '100000000' });
   expect('a payTo that is not a configured seller gets no tab', [stranger.status, stranger.body.error], [403, 'unknown_seller']);
@@ -216,14 +220,14 @@ try {
   const rB = await ledgerView.viewAgent(BigInt(TOKEN));
   expect('D-026: delinquency is on the ledger under the token', [rB.delinquencies >= 1n, rB.delinquentOutstanding >= 3n * price, rB.lastDelinquentTab], [true, true, tB.tabId]);
   log('tab B ledger writes', j(sB.ledgerWrites));
-  const blocked = await call('POST', '/tabs', { agent: agent.address, agentTokenId: TOKEN, payTo: seller.address, limit: '200000000' });
+  const blocked = await tryOpen(client(), { payTo: seller.address, limit: '200000000' });
   expect('a new tab for a delinquent agent is refused', [blocked.status, blocked.body.error], [403, 'agent_delinquent']);
   const late = await B.settle();
   log('late settle B ->', j(late));
   const afterB = await until('tab B settled late and recorded', async () => { const s = await B.status(); return s.status === 'settled' ? s : null; }, 180_000);
   expect('the late payment is recorded on the ledger', afterB.ledgerWrites.map((w) => w.entrypoint).includes('recordSettlement'), true);
   expect('the agent record shows nothing unpaid', (await ledgerView.viewAgent(BigInt(TOKEN))).delinquentOutstanding, 0n);
-  const again = await call('POST', '/tabs', { agent: agent.address, agentTokenId: TOKEN, payTo: seller.address, limit: '200000000', dueInSeconds: 3600 });
+  const again = await tryOpen(client(), { payTo: seller.address, limit: '200000000', dueInSeconds: 3600 });
   expect('paid up: a new tab opens', again.status, 201);
   log('tab A', tA.tabId, 'settlement', paid?.transaction, '| tab B', tB.tabId, 'late settlement', late?.transaction);
 } catch (e) {
