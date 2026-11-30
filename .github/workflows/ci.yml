@@ -55,7 +55,7 @@ jobs:
           curl -sSfL -o cargo-concordium https://github.com/Concordium/concordium-smart-contract-tools/releases/download/releases/cargo-concordium/5.0.0/cargo-concordium-x86_64-unknown-linux-gnu
           echo "2c35679ba33023a838feaca05d41e6fce8dcb6d7ca48ed7c60a283f832fa94ab  cargo-concordium" | sha256sum -c -
           install -m 755 cargo-concordium "$HOME/.cargo/bin/cargo-concordium"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
