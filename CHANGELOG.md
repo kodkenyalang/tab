@@ -16,7 +16,7 @@ Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Security**. Include 
 - Per-client rate limit behind a reverse proxy (`TAB_TRUST_PROXY=1`, D-043).
 
 #### Added
-- CI: `.github/workflows/ci.yml` (D-044).
+- CI: `.github/workflows/ci.yml` (D-044). First run green on all jobs; on GitHub's runners the 11 live testnet tests run against the node instead of skipping (174 tests, none skipped). Actions on v5 (Node 20 actions are deprecated).
 
 Tests: facilitator 163 unit (was 157), client 6, demo 6, explorer 3, contract 20.
 
