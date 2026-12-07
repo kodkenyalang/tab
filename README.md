@@ -4,7 +4,14 @@
 
 Built for the [Encode × Concordium Trusted Agents Hackathon](https://www.encodeclub.com/programmes/concordium-trusted-agents-hackathon) (build window opens 19 Nov 2026, submissions close 9 Dec 2026).
 
-> **Status (29 Nov 2026): built end to end; the read path verified live on testnet; the 0.2.0 write path not yet run.** Verified on testnet up to 22 Nov: the owner-identity check, vouchers, the `tab-ledger` contract (`13057,0`), and the facilitator as an HTTP service that settled a 300-voucher tab with one sponsored transfer, survived `kill -9` twice and recorded a delinquency by itself. 29 Nov, live through the deployed explorer: the Agent Registry check, our own code reading `agentOf` on testnet. Built and tested offline: ledger 0.2.0, whose `openTab` checks the registry on chain, with explorer-readable events and a verifiable build; late payment, rollover, seller keys, the x402 verify/settle lifecycle with double-spend protection, the agent client, the demo seller and agent, and a draft binding spec. **Explorer: https://tab-explorer-iota.vercel.app** (read-only, testnet). Left: the testnet run of everything that sends (D-032). Evidence: [`docs/genchi-2026-11-13-d001-d002.md`](docs/genchi-2026-11-13-d001-d002.md), [`docs/genchi-2026-11-14-d005-d015-d016.md`](docs/genchi-2026-11-14-d005-d015-d016.md), [`docs/genchi-2026-11-17-d020-d022.md`](docs/genchi-2026-11-17-d020-d022.md), [`docs/genchi-2026-11-22-d024-skeleton.md`](docs/genchi-2026-11-22-d024-skeleton.md), [`docs/genchi-2026-11-27.md`](docs/genchi-2026-11-27.md), [`docs/genchi-2026-11-29.md`](docs/genchi-2026-11-29.md).
+> **Status (7 Dec 2026): built end to end and verified on Concordium testnet.**
+> - **Try it:** a live tab, end to end on testnet, is one click at **https://tab-explorer-iota.vercel.app** ("Run a tab on testnet", about 20 s). It makes 25 paid API calls with signed vouchers and settles them with one sponsored transfer.
+> - **Ledger 0.2.0** (`13275,0`, verifiable build) checks the Agent Registry itself in `openTab`. The facilitator service passed 17 of 17 testnet checks twice: registry and identity gates, refusals, one-transfer settlement, a default recorded under the agent's registry token by block time, late payment, and the record cleared.
+> - **Separate agent account:** the agent signs with its own account, bound to its owner's identity as the registry `agentWallet` (token 1939).
+> - **D-013:** the chain lets accounts with expired credentials transact, so Tab's settle-by gate is the stricter rule.
+> - **Earlier evidence:** 300 vouchers and two crashes survived (22 Nov), and registry decoding on live bytes (29 Nov).
+> - **Evidence:** [`docs/genchi-2026-12-07.md`](docs/genchi-2026-12-07.md), and the earlier `docs/genchi-*.md`.
+> - **Left:** a public always-on facilitator for multi-day tabs (D-040), a EURQ settlement (D-023), and an audit (D-011).
 
 ---
 
@@ -285,7 +292,7 @@ Mainnet providers today: 0 (Identity Provider 0), 1 Notabene, 2 Digital Trust So
 | Contract checks the voucher itself | It rebuilds the text from its own state, so a facilitator bug cannot raise a limit or accept a forged voucher | 13 contract tests; testnet ledger `13057,0` |
 | Contract decides delinquency by block time | A facilitator cannot mark an agent delinquent early | `markDelinquent` refused before due + grace on testnet |
 | Write to the ledger only at default (D-024) | A contract write costs more than the settlement itself | 22/22 checks on testnet, `docs/genchi-2026-11-22-d024-skeleton.md` |
-| Read the registry contract, not the hosted service (D-009) | One fewer service in the trust path; fails closed | `facilitator/src/registry.ts` (not yet run on testnet, D-032) |
+| Read the registry contract, not the hosted service (D-009) | One fewer service in the trust path; fails closed | `facilitator/src/registry.ts` (verified on testnet 7 Dec) |
 | Owner from the registry, identity of the owner | The caller cannot name an owner it does not have | `docs/a3-eligibility.md` |
 | Check the nonce before reopening a tab (D-030) | A wrong hash once made a paid tab look unpaid | Testnet bug of 21 Nov; `service.ts` `expireOrHold` |
 | Verifiable contract build (D-027) | Anyone can check the deployed module against the source | `contracts/releases/tab-ledger-0.2.0` |
@@ -300,10 +307,12 @@ Mainnet providers today: 0 (Identity Provider 0), 1 Notabene, 2 Digital Trust So
 | Voucher format (`/2`), signing and verification | **Verified on testnet.** 300 real-key vouchers, faults refused |
 | `tab-ledger` 0.1.0: on-chain voucher check, limit, settlement record, delinquency | **Verified on testnet** (`13057,0`, 17 Nov) |
 | Facilitator as an HTTP service with SQLite state, scheduler, crash recovery | **Verified on testnet** (22 Nov): 300 vouchers over HTTP, one settlement, two `kill -9`, a delinquency recorded by the scheduler |
-| `tab-ledger` 0.2.0: agent token id and owner per tab, per-agent record, `viewAgent`, `viewLedger`; verifiable build | **Built** (25 Nov). 18 contract tests; `verify-build` passes. Not deployed (D-032) |
+| `tab-ledger` 0.2.0: agent token id and owner per tab, per-agent record, `viewAgent`, `viewLedger`; verifiable build | **Verified on testnet** (7 Dec): ledger `13275,0`, module `d70ddca7…`; 17/17 checks through the facilitator, twice |
 | Agent Registry check (`agentOf` straight from CIS-8004), revocation, `agent_delinquent` | **Verified live** (29 Nov, read only): our `GrpcRegistry`, run by the deployed explorer, decoded active, revoked, separate-wallet, no-wallet and unknown tokens correctly |
-| `openTab` checks the registry on chain (D-031) | **Built** (29 Nov). 20 contract tests, the parser on live registry bytes. Not deployed (D-032) |
-| Read-only explorer | **Deployed** (29 Nov): https://tab-explorer-iota.vercel.app, 3 tests |
+| `openTab` checks the registry on chain (D-031) | **Verified on testnet** (7 Dec): tabs opened for tokens 1937 and 1939, with the registry's owner recorded |
+| Agent with its own account (`agentWallet`), owner identity separate (D-017) | **Verified on testnet** (7 Dec): token 1939, `setAgentWallet` tx `d1a15401…` |
+| Default, `agent_delinquent`, late payment, record cleared | **Verified on testnet** (7 Dec): `markDelinquent` `2bae9687…`, late settlement `a5ddb2ab…` |
+| Explorer and live demo | **Deployed** (7 Dec): https://tab-explorer-iota.vercel.app. `POST /api/demo` runs one tab on testnet (live settlement `6d3fb3ef…`). 7 tests |
 | x402 lifecycle: `/verify` checks, `/settle` stores and returns the commitment id, `cancel`; one voucher per request, no shared prices in flight | **Built** (27 Nov), unit and end-to-end tests |
 | Late payment after delinquency, rollover of a small debt, webhook, late contact, nonce check | **Built** (25 Nov), unit-tested |
 | Seller API keys, rate limits, owner exposure cap | **Built** (25 Nov), unit-tested |
@@ -360,6 +369,8 @@ tab/
 
 ## Run it
 
+**Without installing anything:** open https://tab-explorer-iota.vercel.app and press "Run a tab on testnet". Every transaction it prints opens on CCDScan.
+
 Needs Node 22.18 or newer (it runs TypeScript directly; there is no build step).
 
 ```bash
@@ -376,7 +387,7 @@ cd ../../demo
 npm test          # 6 end-to-end tests: agent -> seller -> facilitator over HTTP
 
 cd ../../explorer
-npm install && npm test   # 3 tests of the explorer functions (CCDScan live)
+npm install && npm test   # 7 tests of the explorer functions (CCDScan live; the demo's guards)
 ```
 
 Live tests skip themselves if the testnet node is unreachable. CI (`.github/workflows/ci.yml`) runs all of these, the contract tests and a dependency audit on every push and pull request.
@@ -405,8 +416,9 @@ Dates are from the hackathon calendar. Gates and kill criteria are in [`BRIEF.md
 | 14 Nov | Done: D-005 (voucher format), D-015 (minimum settlement), D-016 (offline-agent rules). One 300-voucher tab settled on testnet by script |
 | 17 Nov | Done: D-020, the `tab-ledger` contract with on-chain voucher check, settlement record and delinquency, live on testnet |
 | By 22 Nov | Decide D-024. Facilitator endpoints: a voucher verified and a tab settled through a running service. Hackathon Checkpoint 1 |
-| 23–29 Nov | Built 25 Nov: registry check, agent token id on the ledger (D-026), push channel (D-022), seller keys (D-029), nonce check (D-030), rollover, late payment, agent client, verifiable build. Left: run it all on testnet (D-032) |
-| 30 Nov–5 Dec | Built early, 27 Nov: demo apps, binding spec draft, failure tests (kill mid-settlement, duplicates, out-of-order, RPC down). Left: testnet run of the demo, video |
+| 23–29 Nov | Built 25 Nov: registry check, agent token id on the ledger (D-026), push channel (D-022), seller keys (D-029), nonce check (D-030), rollover, late payment, agent client, verifiable build. Run on testnet 7 Dec (D-032) |
+| 30 Nov–5 Dec | Built early, 27 Nov: demo apps, binding spec draft, failure tests (kill mid-settlement, duplicates, out-of-order, RPC down) |
+| 7 Dec | Done: the 0.2.0 write path on testnet (D-032), a separate agent wallet (D-017), D-013 answered from chain, the live demo on Vercel |
 | 6–9 Dec | Feature freeze 6 Dec. Video, write-up, submission |
 
 **Fallback:** if no working settlement exists by 29 Nov, switch to the escrow idea (Lockbox) or fold the work into Veto, as agreed in the brief.
@@ -415,7 +427,8 @@ Dates are from the hackathon calendar. Gates and kill criteria are in [`BRIEF.md
 
 ## Risks and limits
 
-- **Built but not yet on testnet.** Everything from 25 Nov ran on fakes only; the registry decoder has not met the live registry (D-032).
+- **The long-running facilitator is not public.** The live demo settles one tab inside one request; multi-day tabs, the dunning scheduler and on-chain defaults ran on testnet as a process, not on a public host (D-040).
+- **The demo's keys are on Vercel.** Testnet-only accounts made for the demo, stored as sensitive environment variables; anyone can spend their test CCD, a minute at a time (D-045).
 - **The recourse is not demoable.** The court-ordered disclosure is the core of why this only works on Concordium, but it cannot be shown live. The demo shows what is on chain: a delinquency under the agent's registry token that stops its credit until paid.
 - **Testnet identity is not real KYC.**
 - **The facilitator absorbs the fee** (up to 5% of each settlement), recorded as owed by the seller.
@@ -434,6 +447,8 @@ The write-up text for each is in [`docs/limitations.md`](docs/limitations.md); o
 | [`BRIEF.md`](BRIEF.md) | Scope, design, deliverables, schedule |
 | [`AGENT.md`](AGENT.md) | Working rules and the principles behind them |
 | [`ENGINEERING_DEBT.md`](ENGINEERING_DEBT.md) | What is unfinished or unverified |
+| [`docs/genchi-2026-12-07.md`](docs/genchi-2026-12-07.md) | On-chain evidence for ledger 0.2.0: the write path, the agent wallet, D-013, the live demo |
+| [`docs/submission.md`](docs/submission.md) | Hackathon submission answers and the deck outline |
 | [`docs/genchi-2026-11-13-d001-d002.md`](docs/genchi-2026-11-13-d001-d002.md) | On-chain evidence: identity check, first sponsored payment, fees |
 | [`docs/genchi-2026-11-14-d005-d015-d016.md`](docs/genchi-2026-11-14-d005-d015-d016.md) | On-chain evidence: vouchers, minimum settlement, offline agent, the 300-voucher settlement |
 | [`docs/genchi-2026-11-17-d020-d022.md`](docs/genchi-2026-11-17-d020-d022.md) | On-chain evidence: the ledger contract, its fees, and every refusal on testnet |

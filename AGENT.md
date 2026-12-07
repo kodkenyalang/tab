@@ -85,6 +85,12 @@ Verifiable builds (25 Nov): `cargo concordium build --verifiable` runs `cargo +<
 - Identity disclosure is started by an investigating Authority under court orders, needs 2 of 3 Privacy Guardians, and is reserved for exceptional cases of malpractice.
 - Cloud sessions behind the agent proxy get HTTPS on 443 only: no gRPC, so no `ConcordiumGRPCNodeClient`. Use CCDScan, wallet-proxy and the registry service to read, and run anything that sends from a machine with gRPC.
 
+## Verified facts (7 Dec 2026: `docs/genchi-2026-12-07.md`)
+- Testnet `tab-ledger` 0.2.0: module `d70ddca7…cafeb7` (verifiable release), instance **`13275,0`**, owner `deployer` `3UWPNsvU…`. Registry tokens: **1939** (owner `3GNZXf…`, agentWallet `agent` `4kFxti…`) and 1937 (agent is owner).
+- The chain does not stop an account whose credentials have all expired from sending (three finalized examples, including the testnet faucet). The settle-by gate is Tab's own rule.
+- The cloud session reaches testnet gRPC only through a Vercel Sandbox (`@vercel/sandbox`; give it a proxy-aware `fetch`) or a Vercel function. The GitHub Actions secrets API is blocked by the session proxy. The public node answers HTTP 429 to fast block walks.
+- The 7 Dec keys exist only in the session's scratchpad, the sandbox (stopped) and the Vercel project's sensitive env vars (`TAB_DEMO_*`). Testnet only.
+
 ## Verified facts (29 Nov 2026, live through the explorer: `docs/genchi-2026-11-29.md`)
 - Vercel functions reach `grpc.testnet.concordium.com:20000`; the cloud session's proxy does not. A read-only check that needs gRPC can run as an explorer route.
 - `agentOf`'s return fields in byte order: `token_id, owner_account, agent_uri, metadata_hash, external_reference, agent_wallet, status, registered_at, revoked_at, revocation_reason, on_chain_metadata`. CCDScan's schema display sorts fields by name; never take byte order from it.
@@ -142,7 +148,7 @@ Each principle below is a working rule for Tab, not a slogan. ("Huawei IPD" appe
   - the owner whose identity backs a tab is read from the registry, never taken from the request.
 
 ### 9. Theory of Constraints
-- Name the current bottleneck in the daily note and work only on it. Cleared: owner identity check (D-001, 13 Nov); voucher format, minimum settlement and offline-agent rules (D-005, D-015, D-016, 14 Nov); the `tab-ledger` contract with on-chain voucher check and delinquency (D-020, contract half of D-022, 17 Nov). Cleared 22 Nov: the facilitator as a running service (D-022, D-024). Built 25 Nov, offline: the registry check and ledger 0.2.0 (D-026). Current constraint: **testnet evidence for the 0.2.0 write path** (D-032): it needs the testnet keys, which live on the owner's machine. Run `spikes/register_agent.mjs --send`, then `spikes/d026_testnet.mjs --token <id>`. The read path was verified live on 29 Nov.
+- Name the current bottleneck in the daily note and work only on it. Cleared: owner identity check (D-001, 13 Nov); voucher format, minimum settlement and offline-agent rules (D-005, D-015, D-016, 14 Nov); the `tab-ledger` contract with on-chain voucher check and delinquency (D-020, contract half of D-022, 17 Nov). Cleared 22 Nov: the facilitator as a running service (D-022, D-024). Built 25 Nov, offline: the registry check and ledger 0.2.0 (D-026). Cleared 7 Dec: the 0.2.0 write path on testnet (D-032), a separate agent wallet (D-017) and D-013. Current constraint: **submission** (video, write-up); after it, a public always-on facilitator (D-040).
 - Don't optimise UI or docs while the constraint is unresolved.
 
 ### 10. UNIX Philosophy

@@ -9,8 +9,8 @@ import { TESTNET } from '../../facilitator/src/networks.ts';
 
 export const CCDSCAN = 'https://api-ccdscan.testnet.concordium.com/api/graphql';
 export const REGISTRY = TESTNET.cis8004;
-/** The ledger the explorer opens on by default: the 0.1.0 instance with the evidence of 17-22 Nov. */
-export const DEFAULT_LEDGER = process.env.TAB_LEDGER ?? '13057,0';
+/** The ledger the explorer opens on by default: the 0.2.0 instance verified on testnet on 7 Dec (D-032). */
+export const DEFAULT_LEDGER = process.env.TAB_LEDGER ?? '13275,0';
 
 let node: ReturnType<typeof testnetClient> | null = null;
 export const grpc = () => (node ??= testnetClient(15_000));

@@ -6,6 +6,19 @@ Sections: **Added**, **Changed**, **Fixed**, **Removed**, **Security**. Include 
 
 ## [Unreleased]
 
+### 7 Dec 2026: the write path on testnet, a separate agent wallet, D-013 answered, live demo on Vercel
+#### Added
+- **Testnet deployment of `tab-ledger` 0.2.0** (D-032): the verifiable module `d70ddca7…` (tx `40b2fda376750c6d490a3a7e8eeae279a3a4e260ee96de35c8097bd70a428294`) and ledger **`13275,0`** for registry `12802,0` (tx `165369465cc51ecddab53df6bafbb6cf338a735dd4aad151fed532ad54bce656`). `spikes/d026_testnet.mjs` passed 17 of 17 checks twice, with tokens 1937 and 1939. Key transactions: settlement `92096bb14de4c62e42f2c69c39f1b9b88a67d9d1cdce32bb73954a5475caf15a`, default `2bae9687e00b6b920e2e9c63de9d2dff69a62e0f0e6c1792b55a8434c5086ebc`, late settlement `a5ddb2ab3d48297fa2188bd8693eed014867c5b2d09925fb3bcadf4e722f1759`. Evidence: `docs/genchi-2026-12-07.md`.
+- **Agent with its own account** (D-017): token 1939 owned by a separate `owner` identity, with its `agentWallet` set to the agent (tx `d1a154015c589e29cb5531a795f36151bc7342e599bafe511b93ad9fab11dcf1`). New spike `spikes/set_agent_wallet.mjs` checks the registry's 162-byte canonical message before the agent signs it.
+- **`spikes/d013_chain_scan.mjs`** (read-only, D-013): finds finalized transactions from accounts whose credentials had all expired. Result: the chain does not stop them, so Tab's settle-by gate is the stricter rule.
+- **Live demo on Vercel**: `POST /api/demo` on https://tab-explorer-iota.vercel.app runs one tab on testnet in about 20 s. It wires the facilitator, demo seller and demo agent in-process: a 402, a signed open, 25 vouchers, one sponsored settlement (live run: `6d3fb3ef60c55fb6b503dda87d00b736c2c61adb3a3f9929f66f29c161f0f450`). Guards: one run at a time, a one-minute cooldown, a low-balance refusal. 4 new explorer tests.
+- Explorer page: "Run a live tab" and a table of the 7 Dec testnet evidence with CCDScan links; default ledger `13275,0` and token 1939.
+- `docs/submission.md`: hackathon submission answers and the presentation deck outline.
+
+#### Changed
+- `spikes/mk_account.mjs` is idempotent: an account that already exists for the seed is found, not re-created, and `--fund` tops up from the faucet.
+- ENGINEERING_DEBT: closed D-032, D-013 and D-017; narrowed D-040 to the long-running facilitator; opened D-045 (demo keys on Vercel).
+
 ### 30 Nov 2026: review fixes, CI
 #### Security
 - **Signed opens (D-041).** `POST /tabs` needs the agent's signature over the open terms (`x402-tab-open/1`) and an `openKey`; refusals `open_not_signed`, `open_authorization_expired`. Before, anyone could open tabs in an agent's name and exhaust its owner's credit cap. `TabClient` signs (it reads network and ledger from `GET /supported`). Breaking for callers of `POST /tabs` that do not use the client.
