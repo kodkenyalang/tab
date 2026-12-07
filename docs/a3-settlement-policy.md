@@ -1,4 +1,4 @@
-# A3: Settlement policy — minimum size, fee bearer, offline agents, ledger writes (D-015, D-016, D-024)
+# A3: Settlement policy — minimum size, fee bearer, offline agents, ledger writes, rollover and late payment (D-015, D-016, D-024, D-028, D-022, D-030)
 
 Parts 1–2 decided 14 Nov 2026; Part 3 decided 21 Nov 2026. Code: `facilitator/src/settlement.ts`, `facilitator/src/dunning.ts`. Evidence: `docs/genchi-2026-11-14-d005-d015-d016.md`.
 
@@ -105,12 +105,43 @@ Cost per tab: €0.0369 for a tab settled in time (`openTab` + one transfer). A 
 **Mistake-proofing for constraint 2:** at open the facilitator fixes `minVoucherExpiry = dueAt + grace + 1 h` and returns it in the voucher template. A voucher with an earlier expiry is refused (`voucher_expiry_too_soon`), so every accepted voucher can still be recorded at the end of the grace period.
 
 ### Consequence: one period per ledger tab
-A ledger tab has one due date. Every settlement therefore closes the tab (`final = true` in `decideSettlement`): a debt below the minimum settles anyway if it is worth more than its fee, and is waived as dust if it is not. Carry-forward into a next period needs a rollover design (D-028).
+A ledger tab has one due date. Every settlement therefore closes the tab (`final = true` in `decideSettlement`): a debt below the minimum settles anyway if it is worth more than its fee, and is waived as dust if it is not. Since 25 Nov the agent can instead carry a small debt into a new tab (Part 4, D-028).
 
 ### Verified
 Unit tests: `facilitator/test/service.unit.test.ts` (fake ledger with the contract's rules). Testnet: `docs/genchi-2026-11-22-d024-skeleton.md`.
 
+## Part 4 — After the due date (25 Nov: D-028, D-022, D-030, late payment)
+
+### Rollover: carrying a small debt into a new tab (D-028)
+**Problem.** At the due date a debt below the minimum (about €0.25) is settled at a fee share above 5%, or waived. A long-running agent wants to keep going and pay it with the next period's calls.
+
+**Rule.** `POST /tabs` with `rolloverFrom: <old tab>`, a `tabId` the agent chooses, and `carryVoucher`: voucher seq 1 **on the new tab**, for exactly the old tab's outstanding amount, signed by the agent. The facilitator accepts it only if the old tab is open and past its due date, has no settlement in flight, owes more than nothing and less than the minimum settlement, and the new tab keeps the same agent, seller, asset and registry token. Then, in this order:
+1. the new tab is stored with the carry voucher as its latest voucher;
+2. the old tab becomes `rolled_over` (terminal; it names the new tab);
+3. `openTab` for the new tab goes to the ledger.
+
+If `openTab` is refused, or the new tab is still not on the ledger after 10 minutes, the old tab is reopened (`rollover_undone`). A retried request returns the same new tab.
+
+**Why the agent picks the tab id.** The debt must stay something the agent signed. A voucher binds the tab id, so the agent can only sign the carry voucher if it knows the new id before the tab exists. The contract refuses a reused tab id, so a chosen id cannot overwrite anything.
+
+### Contact during the grace period (D-022)
+- **Push.** A tab may give a `notifyUrl` at open (https, or http on 127.0.0.1). Each settlement request is POSTed there as `{ type: "tab_due", tabId, attempt, outstanding, asset, dueAt, graceEndsAt, settlementPath }`, with a 5 s timeout and no redirects. Delivery and failure are logged on the tab. The schedule never waits for it.
+- **What counts as contact.** Only something the agent signed: a settlement payload, or, since 25 Nov, a voucher with a higher `seq` than the latest accepted one, sent after the due date. Such a voucher still buys nothing (`tab_due`), but the agent is recorded as seen, so a later delinquency is `unresponsive`, not `unreachable`. A replayed old voucher does not count: the seller holds every old voucher. A delivered webhook does not count either: the URL is not authenticated.
+
+### Paying after delinquency
+A delinquent tab can still be paid in full. `GET /tabs/:id/settlement` returns the full debt, even below the minimum, because paying clears the agent's record. After the transfer is final the tab is `recording` until `recordSettlement` is on the ledger. The contract then reduces the agent's unpaid delinquent debt (`viewAgent`); the delinquency itself stays on record. The write is retried by the scheduler and checks `viewTab` first, so it is never sent twice. While a delinquency is unpaid, the facilitator opens no new tab for that agent token (`agent_delinquent`).
+
+### When a settlement hash is never seen (D-030)
+`expired_unsent` used to rest on one hash lookup. If the hash was wrong (as on 21 Nov), a paid tab reopened. Now, before reopening, the facilitator compares the agent account's next nonce with the transfer's nonce, recorded at write-ahead time:
+- next nonce ≤ the transfer's nonce: that nonce was never used, so nothing was sent. The tab reopens (`expired_unsent`).
+- next nonce > the transfer's nonce, or either is unknown: something with that nonce was finalized. The tab is `held` for a person (`docs/runbook.md`). A held tab takes no vouchers and no new settlement.
+
+The same change fixed a bug in the write-ahead path: when the node reported a different hash, the second write raised "settlement still pending" in the dunning state, so the node's hash was never stored. The stale hash is now cleared first (test: "write-ahead: when the node reports a different hash…").
+
+### Verified
+Unit tests in `facilitator/test/service.unit.test.ts`: rollover (happy path, five refusals, undo), webhook delivery and failure, late contact and replay, held for review (two cases), the hash replacement, late payment end to end. Not yet run on testnet: `spikes/d026_testnet.mjs` covers the webhook, delinquency under the token, late payment and the record clearing (D-032).
+
 ## Follow-up
-- Parts 2 and 3 run in the facilitator service since 21 Nov (`facilitator/src/service.ts`). There is still no push channel for settlement requests: the agent learns that a tab is due from `GET /tabs/:id/settlement` or from a `tab_due` refusal (D-022).
 - The minimum covers CCD only. A stablecoin (PLT) transfer has a different energy cost and needs its own measurement (D-023).
-- The rate can move between the quote and the settlement block, so the realised fee share can differ slightly from the quoted one (D-023).
+- The quote is re-read when the settlement is submitted (`decide()` runs in `settle()`), so the fee share at submission uses the current rate. The rate can still move between submission and the block (D-023).
+- Run Part 4 on testnet (D-032).

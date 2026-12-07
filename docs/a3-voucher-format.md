@@ -95,4 +95,5 @@ The contract's `recordVoucher` applies the same rules to the same bytes, except 
 - ~~The tab id is not bound to a ledger address (D-020).~~ Done 17 Nov: the `ledger` line, and the contract refuses a second tab with the same id.
 - When the latest voucher is written on chain is open: recording costs €0.0304, more than a transfer (D-024).
 - The demo agent signs with its owner's account key (D-017, unchanged).
-- `signVoucher` lives in the facilitator for now; `packages/client` will re-export it when that package exists.
+- `packages/client` (25 Nov) builds the same text in its own `voucherText`; its tests check every voucher it signs with the facilitator's verifier.
+- 27 Nov (x402 lifecycle, D-039): a seller checks a voucher with `POST /verify` before serving and stores it with `POST /settle` after. A checked voucher is reserved for its request for 120 s: it cannot pay for a second request, and requests in flight must each leave a full price between neighbouring vouchers. See `spec/scheme_batch_settlement_concordium.md`, "Double-spend prevention".

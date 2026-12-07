@@ -104,8 +104,14 @@ export function fromWire(w: any): SignedVoucher {
     seq: x.seq, cumulativeAmount: atomic(x.cumulativeAmount), expiry: x.expiry,
   };
   assertFields(voucher);
+  return { voucher, signature: parseSignature(w.signature) };
+}
+
+/** Parse an untrusted signature map (credential index -> key index -> 128 hex). Throws on anything else. */
+export function parseSignature(raw: unknown): VoucherSignature {
+  if (!raw || typeof raw !== 'object') throw new Error('signature malformed');
   const signature: VoucherSignature = {};
-  for (const [ci, keys] of Object.entries(w.signature)) {
+  for (const [ci, keys] of Object.entries(raw as object)) {
     if (!/^\d{1,3}$/.test(ci) || !keys || typeof keys !== 'object') throw new Error('signature malformed');
     signature[Number(ci)] = {};
     for (const [ki, sig] of Object.entries(keys as object)) {
@@ -113,7 +119,45 @@ export function fromWire(w: any): SignedVoucher {
       signature[Number(ci)][Number(ki)] = sig;
     }
   }
-  return { voucher, signature };
+  if (!Object.keys(signature).length) throw new Error('signature malformed');
+  return signature;
+}
+
+// ---------------------------------------------------------------- open authorization
+// Opening a tab spends the owner's credit exposure and the operator's openTab fee, so only the
+// agent may ask for it: it signs this text with its account keys (same framing as a voucher). The
+// facilitator rebuilds the text from the request and its own network and ledger. `openKey` makes a
+// replay return the same tab; `expiry` (at most 10 minutes ahead) bounds how long a signature lives.
+export const OPEN_TAG = 'x402-tab-open/1';
+
+export type OpenTerms = {
+  network: string; ledger: string; agent: string; agentToken: string; payTo: string; asset: string;
+  limit: string; dueInSeconds: number; graceSeconds: number; notifyUrl: string; rolloverFrom: string; openKey: string; expiry: number;
+};
+
+/** The exact text the agent signs to open a tab. One field per line, fixed order, no trailing newline. */
+export function openMessage(o: OpenTerms): string {
+  for (const v of Object.values(o)) if (typeof v === 'string' && /[\n\r]/.test(v)) throw new Error('open terms must not contain line breaks');
+  return [
+    OPEN_TAG, `network:${o.network}`, `ledger:${o.ledger}`, `agent:${o.agent}`, `agentToken:${o.agentToken}`, `payTo:${o.payTo}`,
+    `asset:${o.asset}`, `limit:${o.limit}`, `dueInSeconds:${o.dueInSeconds}`, `graceSeconds:${o.graceSeconds}`,
+    `notifyUrl:${o.notifyUrl}`, `rolloverFrom:${o.rolloverFrom}`, `openKey:${o.openKey}`, `expiry:${o.expiry}`,
+  ].join('\n');
+}
+
+/** Agent side: sign the open terms. */
+export async function signOpen(o: OpenTerms, signer: AccountSigner): Promise<VoucherSignature> {
+  return (await signMessage(AccountAddress.fromBase58(o.agent), openMessage(o), signer)) as VoucherSignature;
+}
+
+/** True only if the agent account's keys signed exactly these terms. Never throws (fails closed). */
+export async function openSignedByAgent(o: OpenTerms, signature: VoucherSignature, agentKeys: AccountKeys): Promise<boolean> {
+  try {
+    if (agentKeys.accountAddress.address !== o.agent) return false;
+    return await verifyMessageSignature(openMessage(o), signature, agentKeys);
+  } catch {
+    return false;
+  }
 }
 
 /** What the facilitator remembers about a tab. */
@@ -204,18 +248,20 @@ export async function verifyVoucher(
     if (v.cumulativeAmount > terms.limit) return no('tab_exhausted', `limit is ${terms.limit}; settle ${owed} to continue`);
   }
 
-  let signedByAgent = false;
-  try {
-    if (agentKeys.accountAddress.address !== v.agent) {
-      return no('wrong_signer', 'account keys supplied are not the agent account');
-    }
-    signedByAgent = await verifyMessageSignature(voucherMessage(v), sv.signature, agentKeys);
-  } catch {
-    signedByAgent = false;
-  }
-  if (!signedByAgent) return no('invalid_signature', "signature does not match the agent account's keys on chain");
+  if (agentKeys.accountAddress.address !== v.agent) return no('wrong_signer', 'account keys supplied are not the agent account');
+  if (!(await signedByAgent(sv, agentKeys))) return no('invalid_signature', "signature does not match the agent account's keys on chain");
 
   return { ok: true, applied: !duplicate, cumulativeAmount: v.cumulativeAmount };
+}
+
+/** True only if the agent account's keys signed exactly this voucher. Never throws (fails closed). */
+export async function signedByAgent(sv: SignedVoucher, agentKeys: AccountKeys): Promise<boolean> {
+  try {
+    if (agentKeys.accountAddress.address !== sv.voucher.agent) return false;
+    return await verifyMessageSignature(voucherMessage(sv.voucher), sv.signature, agentKeys);
+  } catch {
+    return false;
+  }
 }
 
 /** The new progress after an accepted voucher. Pure; the caller persists it. */

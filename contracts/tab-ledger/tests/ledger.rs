@@ -10,12 +10,18 @@ use concordium_smart_contract_testing::*;
 use concordium_std::{AccountSignatures, CredentialSignatures, Signature, SignatureEd25519};
 use std::collections::BTreeMap;
 use tab_ledger::{
-    DelinquencyKind, Error, MarkDelinquentParams, OpenTabParams, RecordSettlementParams, RecordVoucherParams, Tab, TabId,
+    AgentRecord, DelinquencyKind, Error, Event, InitParams, LedgerInfo, MarkDelinquentParams, OpenTabParams, RecordSettlementParams,
+    RecordVoucherParams, Tab, TabId,
 };
 
 const OWNER: AccountAddress = AccountAddress([1u8; 32]);
 const STRANGER: AccountAddress = AccountAddress([2u8; 32]);
-const ENERGY: Energy = Energy { energy: 20_000 };
+/// The registry owner of the agent token (the identity behind the tab). It never signs here.
+const AGENT_OWNER: AccountAddress = AccountAddress([3u8; 32]);
+/// The stand-in CIS-8004 registry (../mock-registry) is the first instance on the test chain (D-031).
+const REGISTRY: ContractAddress = ContractAddress { index: 0, subindex: 0 };
+const TOKEN: u64 = 42;
+const ENERGY: Energy = Energy { energy: 60_000 };
 const LIMIT: u64 = 5_000;
 /// Tabs in these tests fall due an hour after they open, with ten minutes' grace.
 const DUE_IN: u64 = 3_600;
@@ -85,6 +91,20 @@ fn setup_at(fx: &Fixture, block_time_ms: u64) -> (Chain, ContractAddress, Contra
     let key = ed25519::PublicKey::from_bytes(&fx.verify_key).expect("agent public key");
     chain.create_account(Account::new_with_keys(fx.agent, balance, AccountAccessStructure::singleton(key)));
 
+    let mock = module_load_v1(concat!(env!("CARGO_MANIFEST_DIR"), "/../mock-registry/concordium-out/module.wasm.v1")).expect("mock registry built by ledger.sh test");
+    let mock = chain.module_deploy_v1(Signer::with_one_key(), OWNER, mock).expect("deploy mock registry");
+    let registry = chain
+        .contract_init(Signer::with_one_key(), OWNER, ENERGY, InitContractPayload {
+            amount: Amount::zero(),
+            mod_ref: mock.module_reference,
+            init_name: OwnedContractName::new_unchecked("init_CIS-8004".into()),
+            param: OwnedParameter::empty(),
+        })
+        .expect("init mock registry")
+        .contract_address;
+    assert_eq!(registry, REGISTRY);
+    register(&mut chain, TOKEN, &agent_view(AGENT_OWNER, Some(fx.agent), true));
+
     let module = module_load_output().expect("module built by `cargo concordium test`");
     let deployed = chain.module_deploy_v1(Signer::with_one_key(), OWNER, module).expect("deploy");
     let mut init = || {
@@ -93,17 +113,65 @@ fn setup_at(fx: &Fixture, block_time_ms: u64) -> (Chain, ContractAddress, Contra
                 amount: Amount::zero(),
                 mod_ref: deployed.module_reference,
                 init_name: OwnedContractName::new_unchecked("init_tab_ledger".into()),
-                param: OwnedParameter::from_serial(&fx.network).expect("param"),
+                param: OwnedParameter::from_serial(&InitParams { network: fx.network.clone(), registry: REGISTRY }).expect("param"),
             })
             .expect("init")
             .contract_address
     };
-    let (zero, one) = (init(), init());
-    assert_eq!((zero, one), (ContractAddress::new(0, 0), ContractAddress::new(1, 0)));
-    (chain, zero, one)
+    // The fixture vouchers are signed for ledger 1,0: the first ledger. The second (2,0) is "another ledger".
+    let (one, two) = (init(), init());
+    assert_eq!((one, two), (ContractAddress::new(1, 0), ContractAddress::new(2, 0)));
+    (chain, two, one)
 }
 
 fn setup(fx: &Fixture) -> (Chain, ContractAddress, ContractAddress) { setup_at(fx, 1_800_000_000_000) }
+
+/// An AgentView as the CIS-8004 registry serializes it (field order from its embedded schema).
+#[derive(concordium_std::Serial)]
+struct AgentViewOut {
+    token_id: (u8, u64),
+    owner_account: AccountAddress,
+    agent_uri: Option<String>,
+    metadata_hash: Option<[u8; 32]>,
+    external_reference: Option<u8>, // only None is written here
+    agent_wallet: Option<AccountAddress>,
+    status: u8,
+    registered_at: u64,
+    revoked_at: Option<u64>,
+    revocation_reason: Option<String>,
+    on_chain_metadata: Vec<(String, Vec<u8>)>,
+}
+
+/// The full return bytes of agentOf for a registered agent.
+fn agent_view(owner: AccountAddress, wallet: Option<AccountAddress>, active: bool) -> Vec<u8> {
+    let v = AgentViewOut {
+        token_id: (8, TOKEN), owner_account: owner, agent_uri: Some("https://agent.example/card.json".into()), metadata_hash: Some([7u8; 32]),
+        external_reference: None, agent_wallet: wallet, status: if active { 0 } else { 1 }, registered_at: 1_790_000_000_000,
+        revoked_at: if active { None } else { Some(1_795_000_000_000) }, revocation_reason: None, on_chain_metadata: vec![("k".into(), vec![1, 2])],
+    };
+    let mut out = vec![1u8];
+    out.extend(concordium_std::to_bytes(&v));
+    out
+}
+
+/// `setAgent` parameter of ../mock-registry (same fields, same order).
+#[derive(concordium_std::Serial)]
+struct SetAgentParams {
+    token: Vec<u8>,
+    raw: Vec<u8>,
+}
+
+/// Store the bytes the stand-in registry returns for `token`.
+fn register(chain: &mut Chain, token: u64, raw: &[u8]) {
+    chain
+        .contract_update(Signer::with_one_key(), OWNER, Address::Account(OWNER), ENERGY, UpdateContractPayload {
+            amount: Amount::zero(),
+            address: REGISTRY,
+            receive_name: OwnedReceiveName::new_unchecked("CIS-8004.setAgent".into()),
+            message: OwnedParameter::from_serial(&SetAgentParams { token: token.to_le_bytes().to_vec(), raw: raw.to_vec() }).expect("param"),
+        })
+        .expect("setAgent");
+}
 
 fn update<P: concordium_std::Serial>(
     chain: &mut Chain,
@@ -123,7 +191,7 @@ fn update<P: concordium_std::Serial>(
 fn now_s(chain: &Chain) -> u64 { chain.block_time().timestamp_millis() / 1000 }
 
 fn terms(chain: &Chain, fx: &Fixture, agent: AccountAddress, limit: u64) -> OpenTabParams {
-    OpenTabParams { tab_id: fx.tab_id, agent, pay_to: fx.pay_to, asset: fx.asset.clone(), limit, due_at: now_s(chain) + DUE_IN, grace_seconds: GRACE }
+    OpenTabParams { tab_id: fx.tab_id, agent_token: TOKEN, agent, owner: AGENT_OWNER, pay_to: fx.pay_to, asset: fx.asset.clone(), limit, due_at: now_s(chain) + DUE_IN, grace_seconds: GRACE }
 }
 
 fn open(chain: &mut Chain, sender: AccountAddress, ledger: ContractAddress, fx: &Fixture, agent: AccountAddress, limit: u64) -> Result<ContractInvokeSuccess, ContractInvokeError> {
@@ -172,6 +240,25 @@ fn view(chain: &Chain, ledger: ContractAddress, fx: &Fixture) -> Option<Tab> {
         .expect("view")
         .parse_return_value()
         .expect("tab")
+}
+
+fn invoke<P: concordium_std::Serial, R: concordium_std::Deserial>(chain: &Chain, ledger: ContractAddress, entrypoint: &str, param: &P) -> R {
+    chain
+        .contract_invoke(OWNER, Address::Account(OWNER), ENERGY, UpdateContractPayload {
+            amount: Amount::zero(),
+            address: ledger,
+            receive_name: OwnedReceiveName::new_unchecked(format!("tab_ledger.{entrypoint}")),
+            message: OwnedParameter::from_serial(param).expect("param"),
+        })
+        .expect("view")
+        .parse_return_value()
+        .expect("return value")
+}
+
+fn agent_record(chain: &Chain, ledger: ContractAddress, token: u64) -> Option<AgentRecord> { invoke(chain, ledger, "viewAgent", &token) }
+
+fn events(r: &ContractInvokeSuccess) -> Vec<Event> {
+    r.events().flat_map(|(_, es)| es.iter().map(|e| e.parse::<Event>().expect("event"))).collect()
 }
 
 #[test]
@@ -263,6 +350,7 @@ fn a_signature_from_keys_the_agent_does_not_hold_is_refused() {
     let fx = fixture();
     let (mut chain, _, ledger) = setup(&fx);
     // The stranger's account exists but holds no keys; the agent's signature cannot stand in.
+    register(&mut chain, TOKEN, &agent_view(AGENT_OWNER, Some(STRANGER), true));
     open(&mut chain, OWNER, ledger, &fx, STRANGER, LIMIT).expect("open");
     let e = refused(record(&mut chain, ledger, &params(&fx, &fx.first)));
     assert!(matches!(e, Error::WrongSigner | Error::InvalidSignature), "{e:?}");
@@ -357,4 +445,150 @@ fn a_settlement_cannot_exceed_what_the_agent_signed_for() {
     advance(&mut chain, DUE_IN + GRACE);
     assert_eq!(refused(mark(&mut chain, OWNER, ledger, &fx, DelinquencyKind::Unreachable)), Error::NothingOutstanding);
     assert_eq!(view(&chain, ledger, &fx).expect("tab exists").delinquent, None);
+}
+
+#[test]
+fn a_tab_names_the_agent_token_and_owner_and_the_ledger_counts_tabs_per_agent() {
+    let fx = fixture();
+    let (mut chain, _, ledger) = setup(&fx);
+    assert_eq!(agent_record(&chain, ledger, TOKEN), None);
+    let ok = open(&mut chain, OWNER, ledger, &fx, fx.agent, LIMIT).expect("open");
+    assert_eq!(events(&ok), vec![Event::TabOpened {
+        tab_id: fx.tab_id, agent_token: TOKEN, agent: fx.agent, owner: AGENT_OWNER, pay_to: fx.pay_to, limit: LIMIT,
+    }]);
+    let tab = view(&chain, ledger, &fx).expect("tab exists");
+    assert_eq!((tab.agent_token, tab.owner), (TOKEN, AGENT_OWNER));
+
+    let second = OpenTabParams { tab_id: [5u8; 16], ..terms(&chain, &fx, fx.agent, LIMIT) };
+    update(&mut chain, OWNER, ledger, "openTab", &second).expect("second tab for the same agent");
+    assert_eq!(agent_record(&chain, ledger, TOKEN), Some(AgentRecord { tabs_opened: 2, ..AgentRecord::default() }));
+    assert_eq!(agent_record(&chain, ledger, TOKEN + 1), None);
+}
+
+#[test]
+fn delinquency_is_keyed_to_the_agent_token_and_a_late_payment_reduces_it() {
+    let fx = fixture();
+    let (mut chain, _, ledger) = setup(&fx);
+    open(&mut chain, OWNER, ledger, &fx, fx.agent, LIMIT).expect("open");
+    record(&mut chain, ledger, &params(&fx, &fx.second)).expect("voucher");
+    advance(&mut chain, DUE_IN + GRACE);
+    let ok = mark(&mut chain, OWNER, ledger, &fx, DelinquencyKind::Unreachable).expect("delinquent");
+    assert_eq!(events(&ok), vec![Event::AgentDelinquent {
+        tab_id: fx.tab_id, agent_token: TOKEN, agent: fx.agent, owner: AGENT_OWNER, kind: DelinquencyKind::Unreachable, outstanding: 2500,
+    }]);
+    let rec = |c: &Chain| agent_record(c, ledger, TOKEN).expect("record");
+    assert_eq!(rec(&chain), AgentRecord { tabs_opened: 1, delinquencies: 1, delinquent_outstanding: 2500, last_delinquent_tab: Some(fx.tab_id) });
+
+    settle(&mut chain, OWNER, ledger, &fx, 1000).expect("late partial payment");
+    assert_eq!(rec(&chain).delinquent_outstanding, 1500);
+    settle(&mut chain, OWNER, ledger, &fx, 1500).expect("rest");
+    let r = rec(&chain);
+    assert_eq!((r.delinquencies, r.delinquent_outstanding), (1, 0), "the delinquency stays on record after it is paid");
+}
+
+#[test]
+fn a_settlement_before_delinquency_does_not_touch_the_agent_record() {
+    let fx = fixture();
+    let (mut chain, _, ledger) = setup(&fx);
+    open(&mut chain, OWNER, ledger, &fx, fx.agent, LIMIT).expect("open");
+    record(&mut chain, ledger, &params(&fx, &fx.first)).expect("voucher");
+    settle(&mut chain, OWNER, ledger, &fx, 1000).expect("on-time settlement");
+    assert_eq!(agent_record(&chain, ledger, TOKEN), Some(AgentRecord { tabs_opened: 1, ..AgentRecord::default() }));
+}
+
+#[test]
+fn the_ledger_reports_its_owner_network_and_registry() {
+    let fx = fixture();
+    let (chain, _, ledger) = setup(&fx);
+    let info: LedgerInfo = invoke(&chain, ledger, "viewLedger", &());
+    assert_eq!(info, LedgerInfo { owner: OWNER, network: fx.network.clone(), registry: REGISTRY });
+}
+
+/// Cross-language pin: the bytes the contract (de)serializes for each parameter and view, from
+/// `facilitator/test/fixtures.ledger-encoding.json`. `facilitator/test/ledger.unit.test.ts` checks
+/// the TypeScript encoders and decoders against the same file, so the two cannot drift apart.
+#[test]
+fn parameter_and_view_bytes_match_the_facilitator_fixture() {
+    use concordium_std::to_bytes;
+    use tab_ledger::{Delinquency, LedgerInfo};
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../facilitator/test/fixtures.ledger-encoding.json");
+    let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).expect("fixture file")).expect("fixture json");
+    let hexs = |b: Vec<u8>| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let want = |k: &str| j[k].as_str().expect(k).to_string();
+    let (agent, owner, pay_to) = (AccountAddress([0xa1; 32]), AccountAddress([0xb2; 32]), AccountAddress([0xc3; 32]));
+    let tab_id: TabId = hex("00112233445566778899aabbccddeeff");
+    const REAL_REGISTRY: ContractAddress = ContractAddress { index: 12802, subindex: 0 };
+
+    let init = InitParams { network: "ccd:4221332d34e1694168c2a0c0b3fd0f27".into(), registry: REAL_REGISTRY };
+    assert_eq!(hexs(to_bytes(&init)), want("init"));
+    let open = OpenTabParams { tab_id, agent_token: 42, agent, owner, pay_to, asset: "CCD".into(), limit: 5000, due_at: 1_800_000_000, grace_seconds: 259_200 };
+    assert_eq!(hexs(to_bytes(&open)), want("openTab"));
+    let tab = Tab {
+        agent_token: 42, agent, owner, pay_to, asset: "CCD".into(), limit: 5000, seq: 3, cumulative_amount: 2500, due_at: 1_800_000_000,
+        grace_seconds: 60, settled_amount: 1000, delinquent: Some(Delinquency { kind: DelinquencyKind::Unresponsive, at: 1_800_000_100, outstanding: 1500 }),
+    };
+    assert_eq!(hexs(to_bytes(&Some(tab))), want("viewTab"));
+    let rec = AgentRecord { tabs_opened: 3, delinquencies: 1, delinquent_outstanding: 1500, last_delinquent_tab: Some(tab_id) };
+    assert_eq!(hexs(to_bytes(&Some(rec))), want("viewAgent"));
+    let info = LedgerInfo { owner, network: "ccd:4221332d34e1694168c2a0c0b3fd0f27".into(), registry: REAL_REGISTRY };
+    assert_eq!(hexs(to_bytes(&info)), want("viewLedger"));
+    let opened = Event::TabOpened { tab_id, agent_token: 42, agent, owner, pay_to, limit: 5000 };
+    assert_eq!(hexs(to_bytes(&opened)), want("eventTabOpened"));
+    let late = Event::AgentDelinquent { tab_id, agent_token: 42, agent, owner, kind: DelinquencyKind::Unresponsive, outstanding: 1500 };
+    assert_eq!(hexs(to_bytes(&late)), want("eventAgentDelinquent"));
+}
+
+// ---------------------------------------------------------------- D-031: openTab asks the registry itself
+#[test]
+fn open_tab_checks_the_registry_on_chain() {
+    let fx = fixture();
+    let (mut chain, _, ledger) = setup(&fx);
+    let with = |chain: &mut Chain, raw: &[u8]| { register(chain, TOKEN, raw); };
+    let try_open = |chain: &mut Chain, id: u8, agent: AccountAddress| {
+        let t = OpenTabParams { tab_id: [id; 16], ..terms(chain, &fx, agent, LIMIT) };
+        update(chain, OWNER, ledger, "openTab", &t)
+    };
+
+    // Bound as the token's agent wallet (setup): accepted.
+    try_open(&mut chain, 1, fx.agent).expect("agent wallet binding");
+    // Bound as the owner: the agent account is the owner itself.
+    with(&mut chain, &agent_view(fx.agent, None, true));
+    let as_owner = OpenTabParams { tab_id: [2; 16], owner: fx.agent, ..terms(&chain, &fx, fx.agent, LIMIT) };
+    update(&mut chain, OWNER, ledger, "openTab", &as_owner).expect("owner binding");
+
+    with(&mut chain, &agent_view(AGENT_OWNER, Some(fx.agent), false));
+    assert_eq!(refused(try_open(&mut chain, 3, fx.agent)), Error::AgentRevoked);
+    with(&mut chain, &agent_view(STRANGER, Some(fx.agent), true));
+    assert_eq!(refused(try_open(&mut chain, 4, fx.agent)), Error::OwnerMismatch, "the request names AGENT_OWNER, the registry STRANGER");
+    with(&mut chain, &agent_view(AGENT_OWNER, Some(STRANGER), true));
+    assert_eq!(refused(try_open(&mut chain, 5, fx.agent)), Error::AgentNotBound);
+    with(&mut chain, &[0u8]);
+    assert_eq!(refused(try_open(&mut chain, 6, fx.agent)), Error::AgentNotRegistered);
+    with(&mut chain, &[9u8, 9, 9]);
+    assert_eq!(refused(try_open(&mut chain, 7, fx.agent)), Error::RegistryUnreadable);
+    assert_eq!(agent_record(&chain, ledger, TOKEN).map(|r| r.tabs_opened), Some(2), "refused opens leave no record");
+}
+
+/// The contract's parser on the exact bytes the testnet registry returned (29 Nov 2026).
+#[test]
+fn the_registry_parser_reads_live_testnet_answers() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../facilitator/test/fixtures.registry-live.testnet.json");
+    let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("json");
+    let records = j["records"].as_object().expect("records");
+    assert!(records.len() >= 5);
+    for (token, r) in records {
+        let raw = r["raw"].as_str().expect("raw");
+        let bytes: Vec<u8> = (0..raw.len()).step_by(2).map(|i| u8::from_str_radix(&raw[i..i + 2], 16).expect("hex")).collect();
+        let got = tab_ledger::parse_agent_of(&mut concordium_std::Cursor::new(&bytes[..])).expect("parses");
+        match r["expected"].as_object() {
+            None => assert_eq!(got, None, "token {token}"),
+            Some(e) => {
+                let f = got.expect("some");
+                assert_eq!(f.owner, e["owner"].as_str().unwrap().parse::<AccountAddress>().unwrap(), "token {token}");
+                assert_eq!(f.agent_wallet, e["agentWallet"].as_str().map(|w| w.parse::<AccountAddress>().unwrap()), "token {token}");
+                let active = e["status"].as_str() == Some("Active");
+                assert_eq!(f.status == tab_ledger::AgentStatus::Active, active, "token {token}");
+            }
+        }
+    }
 }

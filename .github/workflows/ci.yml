@@ -1,0 +1,84 @@
+# Runs every test suite on each push and pull request. No secrets are used: everything here is
+# offline or reads public testnet data. Nothing signs or sends.
+name: CI
+
+on:
+  push:
+    branches: [main, 'claude/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Facilitator, client, demo, explorer
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.x' # the code needs >= 22.18 (type stripping, node:sqlite)
+      - name: Facilitator unit tests
+        working-directory: facilitator
+        run: npm ci && npm run test:unit
+      - name: Agent client tests
+        working-directory: packages/client
+        run: npm ci && npm test
+      - name: Demo end to end (agent -> seller -> facilitator, offline)
+        working-directory: demo
+        run: npm test
+      - name: Explorer functions (CCDScan read live; skips if unreachable)
+        working-directory: explorer
+        run: npm ci && npm test
+      - name: Dependency audit
+        run: |
+          for d in facilitator packages/client explorer; do (cd "$d" && npm audit --omit=dev --audit-level=moderate); done
+
+  contract:
+    name: tab-ledger contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust and the wasm target
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add wasm32v1-none
+      - name: cargo-concordium 5.0.0 (release binary, checksum pinned; never cargo install, AGENT.md)
+        run: |
+          curl -sSfL -o cargo-concordium https://github.com/Concordium/concordium-smart-contract-tools/releases/download/releases/cargo-concordium/5.0.0/cargo-concordium-x86_64-unknown-linux-gnu
+          echo "2c35679ba33023a838feaca05d41e6fce8dcb6d7ca48ed7c60a283f832fa94ab  cargo-concordium" | sha256sum -c -
+          install -m 755 cargo-concordium "$HOME/.cargo/bin/cargo-concordium"
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            contracts/tab-ledger/target
+            contracts/mock-registry/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('contracts/*/Cargo.lock') }}
+      - name: Contract tests (local test chain, stand-in registry)
+        run: contracts/tab-ledger/ledger.sh test
+      - name: Committed release matches its checksums
+        working-directory: contracts/releases/tab-ledger-0.2.0
+        run: sha256sum -c SHA256SUMS
+
+  live:
+    name: Live testnet reads (informational)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true # depends on the public testnet node
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22.x'
+      - name: Facilitator tests including live testnet reads
+        working-directory: facilitator
+        run: npm ci && npm test

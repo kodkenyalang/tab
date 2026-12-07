@@ -1,0 +1,22 @@
+{
+  "name": "@tab/client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agent side of Tab: open a tab, sign a voucher per call, settle with one sponsored transfer.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "main": "src/client.ts",
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@concordium/web-sdk": "12.0.2",
+    "@x402/concordium": "2.31.0",
+    "@x402/core": "2.31.0"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@tab/demo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Demo seller and agent for Tab, and an offline end-to-end test of seller + agent + facilitator.",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts",
+    "seller": "node --disable-warning=ExperimentalWarning seller/src/main.ts",
+    "agent": "node --disable-warning=ExperimentalWarning agent/src/main.ts"
+  }
+}

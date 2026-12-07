@@ -10,6 +10,9 @@
 //   recordVoucher    only when the tab goes delinquent, or a seller asks for an on-chain record;
 //   recordSettlement only when a settled amount must be on chain before markDelinquent;
 //   markDelinquent   when the grace period is over with debt outstanding.
+// Ledger 0.2.0 (25 Nov 2026, D-026): each tab also names the agent's CIS-8004 token id and its
+// registry owner, and the ledger keeps a per-agent record (viewAgent). Not deployed from this
+// session; the encoders below match contracts/tab-ledger 0.2.0 and its contract tests.
 // The normal path, a tab settled in time, writes nothing after openTab.
 import {
   AccountAddress, AccountTransactionType, CcdAmount, ContractAddress, Energy, Parameter, ReceiveName, ReturnValue,
@@ -24,6 +27,8 @@ export const LEDGER_ERRORS = [
   'ParseParams', 'Unauthorized', 'MalformedText', 'TabExists', 'UnknownTab', 'VoucherExpired', 'VoucherStale',
   'AmountDecreased', 'TabExhausted', 'WrongSigner', 'InvalidSignature', 'Log', 'TabFrozen', 'BadTerms',
   'SettlementTooLarge', 'GraceNotOver', 'NothingOutstanding', 'AlreadyDelinquent',
+  // 0.2.0, D-031: openTab asks the registry itself.
+  'AgentNotRegistered', 'AgentRevoked', 'OwnerMismatch', 'AgentNotBound', 'RegistryUnreadable',
 ] as const;
 export type LedgerError = (typeof LEDGER_ERRORS)[number];
 
@@ -69,12 +74,21 @@ export function encodeSignatures(sig: VoucherSignature): Buffer {
 }
 
 export type OnChainTerms = {
-  tabId: string; agent: string; payTo: string; asset: string;
+  tabId: string;
+  /** The agent's token id in the ledger's CIS-8004 registry (D-026). */
+  agentToken: bigint;
+  agent: string;
+  /** The registry owner of the agent: the account whose identity backs the tab. */
+  owner: string;
+  payTo: string; asset: string;
   limit: bigint; /** unix seconds */ dueAt: number; graceSeconds: number;
 };
 
 export const encodeOpenTab = (t: OnChainTerms): Buffer =>
-  Buffer.concat([tabIdBytes(t.tabId), addr(t.agent), addr(t.payTo), str(t.asset), u64(t.limit), u64(t.dueAt), u64(t.graceSeconds)]);
+  Buffer.concat([tabIdBytes(t.tabId), u64(t.agentToken), addr(t.agent), addr(t.owner), addr(t.payTo), str(t.asset), u64(t.limit), u64(t.dueAt), u64(t.graceSeconds)]);
+/** Init parameter: the CAIP-2 network id and the CIS-8004 registry address (index, subindex as u64). */
+export const encodeInit = (network: string, registry: { index: bigint; subindex: bigint }): Buffer =>
+  Buffer.concat([str(network), u64(registry.index), u64(registry.subindex)]);
 export const encodeRecordVoucher = (sv: SignedVoucher): Buffer =>
   Buffer.concat([tabIdBytes(sv.voucher.tabId), u64(sv.voucher.seq), u64(sv.voucher.cumulativeAmount), u64(sv.voucher.expiry), encodeSignatures(sv.signature)]);
 export const encodeRecordSettlement = (tabId: string, amount: bigint, txHash: string): Buffer =>
@@ -83,7 +97,7 @@ export const encodeMarkDelinquent = (tabId: string, kind: DelinquencyKind): Buff
   Buffer.concat([tabIdBytes(tabId), Buffer.from([KIND[kind]])]);
 
 export type LedgerTab = {
-  agent: string; payTo: string; asset: string;
+  agentToken: bigint; agent: string; owner: string; payTo: string; asset: string;
   limit: bigint; seq: bigint; cumulativeAmount: bigint; dueAt: bigint; graceSeconds: bigint; settledAmount: bigint;
   delinquent: { kind: DelinquencyKind; at: bigint; outstanding: bigint } | null;
 };
@@ -94,11 +108,12 @@ export function decodeViewTab(b: Buffer): LedgerTab | null {
   if (b[0] !== 1) throw new Error('viewTab: bad option tag');
   let o = 1;
   const account = () => { const a = AccountAddress.fromBuffer(b.subarray(o, o + 32)).address; o += 32; return a; };
-  const agent = account(), payTo = account();
+  const n = () => { const v = b.readBigUInt64LE(o); o += 8; return v; };
+  const agentToken = n();
+  const agent = account(), owner = account(), payTo = account();
   const len = b.readUInt32LE(o); o += 4;
   const asset = b.subarray(o, o + len).toString('utf8'); o += len;
-  const n = () => { const v = b.readBigUInt64LE(o); o += 8; return v; };
-  const t: LedgerTab = { agent, payTo, asset, limit: n(), seq: n(), cumulativeAmount: n(), dueAt: n(), graceSeconds: n(), settledAmount: n(), delinquent: null };
+  const t: LedgerTab = { agentToken, agent, owner, payTo, asset, limit: n(), seq: n(), cumulativeAmount: n(), dueAt: n(), graceSeconds: n(), settledAmount: n(), delinquent: null };
   const tag = b[o++];
   if (tag === 1) {
     const kind = KIND_NAMES[b[o++]];
@@ -107,6 +122,85 @@ export function decodeViewTab(b: Buffer): LedgerTab | null {
   } else if (tag !== 0) throw new Error('viewTab: bad delinquency tag');
   if (o !== b.length) throw new Error('viewTab: trailing bytes');
   return t;
+}
+
+/** What the ledger knows about one registry agent across its tabs (`viewAgent`). */
+export type AgentRecord = { tabsOpened: bigint; delinquencies: bigint; delinquentOutstanding: bigint; lastDelinquentTab: string | null };
+
+/** Decode viewAgent's return value: Option<AgentRecord>. */
+export function decodeViewAgent(b: Buffer): AgentRecord | null {
+  if (b[0] === 0 && b.length === 1) return null;
+  if (b[0] !== 1) throw new Error('viewAgent: bad option tag');
+  const r: AgentRecord = { tabsOpened: b.readBigUInt64LE(1), delinquencies: b.readBigUInt64LE(9), delinquentOutstanding: b.readBigUInt64LE(17), lastDelinquentTab: null };
+  const tag = b[25];
+  if (tag === 1) { r.lastDelinquentTab = b.subarray(26, 42).toString('hex'); if (b.length !== 42) throw new Error('viewAgent: bad length'); }
+  else if (tag !== 0 || b.length !== 26) throw new Error('viewAgent: bad last-tab option');
+  return r;
+}
+
+export type LedgerInfo = { owner: string; network: string; registry: string };
+
+/** Decode viewLedger's return value. */
+export function decodeViewLedger(b: Buffer): LedgerInfo {
+  const owner = AccountAddress.fromBuffer(b.subarray(0, 32)).address;
+  const len = b.readUInt32LE(32);
+  const network = b.subarray(36, 36 + len).toString('utf8');
+  let o = 36 + len;
+  const index = b.readBigUInt64LE(o), subindex = b.readBigUInt64LE(o + 8);
+  o += 16;
+  if (o !== b.length) throw new Error('viewLedger: trailing bytes');
+  return { owner, network, registry: `${index},${subindex}` };
+}
+
+/** Ledger module versions this codec knows. 0.1.0 is testnet 13057,0; 0.2.0 adds the agent token and owner. */
+export type LedgerVersion = '0.1.0' | '0.2.0';
+export const LEDGER_MODULES: Record<string, LedgerVersion> = {
+  ee1907a4342ff226dad4432a528f98a317fbca3307f91714709d31c0e1ab84ad: '0.1.0',
+  'd70ddca7c39474baabd3d6467afe2376dc152281cc85f6d83d17249fb8cafeb7': '0.2.0',
+};
+
+export type LedgerEvent =
+  | { type: 'TabOpened'; tabId: string; agentToken: bigint | null; agent: string; owner: string | null; payTo: string; limit: bigint }
+  | { type: 'VoucherRecorded'; tabId: string; seq: bigint; cumulativeAmount: bigint }
+  | { type: 'SettlementRecorded'; tabId: string; amount: bigint; settledAmount: bigint; txHash: string }
+  | { type: 'AgentDelinquent'; tabId: string; agentToken: bigint | null; agent: string; owner: string | null; kind: DelinquencyKind; outstanding: bigint };
+
+/**
+ * Decode one logged event (the `Event` enum in contracts/tab-ledger/src/lib.rs). 0.1.0 events carry
+ * no token or owner (null here). Pinned to real 0.1.0 events from testnet and to the 0.2.0 bytes
+ * the contract produces (fixtures.ledger-events.testnet.json, fixtures.ledger-encoding.json).
+ */
+export function decodeLedgerEvent(b: Buffer, version: LedgerVersion): LedgerEvent {
+  let o = 1;
+  const v2 = version === '0.2.0';
+  const need = (k: number) => { if (o + k > b.length) throw new Error(`event: too short for ledger ${version} (wrong ledger version?)`); };
+  const tab = () => { need(16); const t = b.subarray(o, o + 16).toString('hex'); o += 16; return t; };
+  const n = () => { need(8); const v = b.readBigUInt64LE(o); o += 8; return v; };
+  const account = () => { need(32); const a = AccountAddress.fromBuffer(b.subarray(o, o + 32)).address; o += 32; return a; };
+  let e: LedgerEvent;
+  switch (b[0]) {
+    case 0: { const tabId = tab(); const agentToken = v2 ? n() : null; const agent = account(); const owner = v2 ? account() : null; e = { type: 'TabOpened', tabId, agentToken, agent, owner, payTo: account(), limit: n() }; break; }
+    case 1: e = { type: 'VoucherRecorded', tabId: tab(), seq: n(), cumulativeAmount: n() }; break;
+    case 2: { const tabId = tab(); const amount = n(), settledAmount = n(); const txHash = b.subarray(o, o + 32).toString('hex'); o += 32; e = { type: 'SettlementRecorded', tabId, amount, settledAmount, txHash }; break; }
+    case 3: {
+      const tabId = tab(); const agentToken = v2 ? n() : null; const agent = account(); const owner = v2 ? account() : null;
+      const kind = KIND_NAMES[b[o++]];
+      if (!kind) throw new Error('event: bad delinquency kind');
+      e = { type: 'AgentDelinquent', tabId, agentToken, agent, owner, kind, outstanding: n() }; break;
+    }
+    default: throw new Error(`event: unknown tag ${b[0]}`);
+  }
+  if (o !== b.length) throw new Error(`event: ${b.length - o} trailing bytes (wrong ledger version?)`);
+  return e;
+}
+
+/** Decode viewTab of a 0.1.0 ledger (no token, no owner), for reading 13057,0. */
+export function decodeViewTabV1(b: Buffer): Omit<LedgerTab, 'agentToken' | 'owner'> | null {
+  if (b[0] === 0 && b.length === 1) return null;
+  if (b[0] !== 1) throw new Error('viewTab: bad option tag');
+  const synth = Buffer.concat([Buffer.from([1]), Buffer.alloc(8), b.subarray(1, 33), b.subarray(1, 33), b.subarray(33)]);
+  const { agentToken: _t, owner: _o, ...rest } = decodeViewTab(synth)!;
+  return rest;
 }
 
 export function parseLedgerAddress(s: string): ContractAddress.Type {
@@ -139,9 +233,11 @@ export interface Ledger {
   recordSettlement(tabId: string, amount: bigint, txHash: string): Promise<LedgerWrite>;
   markDelinquent(tabId: string, kind: DelinquencyKind): Promise<LedgerWrite>;
   viewTab(tabId: string): Promise<LedgerTab | null>;
+  viewAgent(agentToken: bigint): Promise<AgentRecord | null>;
 }
 
-const ENERGY = Energy.create(30000n);
+// openTab calls the registry (agentOf) on 0.2.0; the sender pays only the energy used.
+const ENERGY = Energy.create(60000n);
 
 /**
  * Talks to one tab-ledger instance. `operator` is the account that owns the instance (only it may
@@ -198,9 +294,13 @@ export class GrpcLedger implements Ledger {
   recordSettlement(tabId: string, amount: bigint, txHash: string) { return this.update('recordSettlement', encodeRecordSettlement(tabId, amount, txHash)); }
   markDelinquent(tabId: string, kind: DelinquencyKind) { return this.update('markDelinquent', encodeMarkDelinquent(tabId, kind)); }
 
-  async viewTab(tabId: string): Promise<LedgerTab | null> {
-    const r = await this.node.invokeContract({ contract: this.contract, method: this.method('viewTab'), parameter: Parameter.fromBuffer(tabIdBytes(tabId)), energy: ENERGY });
-    if (r.tag !== 'success' || !r.returnValue) throw new Error('viewTab failed');
-    return decodeViewTab(Buffer.from(ReturnValue.toBuffer(r.returnValue)));
+  private async view(name: string, param: Buffer): Promise<Buffer> {
+    const r = await this.node.invokeContract({ contract: this.contract, method: this.method(name), parameter: Parameter.fromBuffer(param), energy: ENERGY });
+    if (r.tag !== 'success' || !r.returnValue) throw new Error(`${name} failed`);
+    return Buffer.from(ReturnValue.toBuffer(r.returnValue));
   }
+
+  async viewTab(tabId: string): Promise<LedgerTab | null> { return decodeViewTab(await this.view('viewTab', tabIdBytes(tabId))); }
+  async viewAgent(agentToken: bigint): Promise<AgentRecord | null> { return decodeViewAgent(await this.view('viewAgent', u64(agentToken))); }
+  async viewLedger(): Promise<LedgerInfo> { return decodeViewLedger(await this.view('viewLedger', Buffer.alloc(0))); }
 }

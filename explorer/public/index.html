@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tab explorer</title>
+<meta name="description" content="Pay-later credit for AI agents on Concordium testnet: tabs, defaults and agent checks, read live from the chain.">
+<style>
+  :root { --bg:#fbfaf7; --fg:#1d1b16; --muted:#6b665c; --line:#e4dfd4; --card:#ffffff; --accent:#1f5f8b; --ok:#2e6b3a; --bad:#9b2c2c; --warn:#8a5a00; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14130f; --fg:#ece8df; --muted:#a39d90; --line:#2e2b24; --card:#1c1a15; --accent:#7fb6dc; --ok:#7fc28b; --bad:#e58b8b; --warn:#e0b45c; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 2rem; margin: 0 0 6px; letter-spacing: -0.01em; }
+  h2 { font-size: 1.15rem; margin: 36px 0 10px; }
+  p { margin: 8px 0; }
+  .lede { color: var(--muted); max-width: 70ch; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin: 12px 0; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  input { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); min-width: 0; }
+  button { font: inherit; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--bg); cursor: pointer; }
+  code, .mono { font-family: var(--mono); font-size: 0.86em; }
+  table { width:100%; border-collapse: collapse; font-size: 0.9rem; }
+  th, td { text-align:left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  .scroll { overflow-x: auto; }
+  .pill { display:inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.8rem; border: 1px solid currentColor; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); } .muted { color: var(--muted); }
+  a { color: var(--accent); }
+  .steps { display:grid; grid-template-columns: repeat(auto-fit, minmax(200px,1fr)); gap: 10px; }
+  .steps div { border-left: 3px solid var(--accent); padding: 4px 10px; }
+  pre { white-space: pre-wrap; word-break: break-all; font-family: var(--mono); font-size: 0.8rem; margin: 0; }
+  footer { margin-top: 40px; color: var(--muted); font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tab</h1>
+  <p class="lede">Pay-later credit for AI agents on Concordium. An agent registered in the Agent Registry, whose owner holds a valid Concordium identity, pays each API call with a signed voucher and settles the whole tab with one sponsored transfer. A default is recorded on chain, under the agent's registry token. This page reads Concordium <strong>testnet</strong> live; it holds no keys and sends nothing.</p>
+
+  <div class="steps card">
+    <div><strong>Open</strong><br><span class="muted">Registry: agent Active and bound. Identity: owner's credential outlives the tab.</span></div>
+    <div><strong>Spend</strong><br><span class="muted">One signed voucher per call, a running total. No transaction.</span></div>
+    <div><strong>Settle</strong><br><span class="muted">One sponsored transfer for the total (€0.0127 in fees).</span></div>
+    <div><strong>Default</strong><br><span class="muted">Past due + grace: latest voucher and the default go on chain.</span></div>
+  </div>
+
+  <h2>Connection</h2>
+  <div class="card" id="status"><span class="muted">Checking testnet…</span></div>
+
+  <h2>Tabs on a ledger</h2>
+  <div class="card">
+    <form class="row" id="ledgerForm"><label for="ledger">tab-ledger</label><input id="ledger" value="13057,0" size="12" aria-label="ledger address"><button>Show</button></form>
+    <p class="muted" id="ledgerMeta"></p>
+    <div class="scroll"><table id="tabs"><thead><tr><th>Tab</th><th>Agent</th><th>Limit</th><th>Recorded total</th><th>State</th><th>Transactions</th></tr></thead><tbody></tbody></table></div>
+    <p class="muted">Only what is on chain. A tab settled in time writes nothing after <code>openTab</code>, by design, so its vouchers and its settlement transfer are not part of the ledger.</p>
+  </div>
+
+  <h2>Check an agent</h2>
+  <div class="card">
+    <form class="row" id="agentForm">
+      <label for="token">Registry token</label><input id="token" value="1" size="8">
+      <label for="account">signing account (optional)</label><input id="account" size="34" placeholder="base58 account">
+      <button>Check</button>
+    </form>
+    <div id="agentOut" class="muted">Reads <code>agentOf</code> from the CIS-8004 registry contract <code>12802,0</code> with the facilitator's own code, and applies its rule: Active, and the account is the owner or the agent wallet.</div>
+  </div>
+
+  <h2>More</h2>
+  <p>Code, evidence and the draft x402 binding: <a href="https://github.com/kodkenyalang/tab">github.com/kodkenyalang/tab</a>. JSON: <a href="/api/status">/api/status</a>, <a href="/api/ledger?ledger=13057,0">/api/ledger</a>, <a href="/api/agent?token=1&raw=1">/api/agent</a>, <a href="/api/registry-schema">/api/registry-schema</a>.</p>
+  <footer>Testnet only. Built for the Encode × Concordium Trusted Agents Hackathon.</footer>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+const ccd = (micro) => micro == null ? '—' : (Number(BigInt(micro)) / 1e6).toLocaleString(undefined, { maximumFractionDigits: 6 }) + ' CCD';
+const short = (s, n = 8) => s ? esc(s.slice(0, n)) + '…' : '—';
+async function get(path) { const r = await fetch(path); const b = await r.json(); if (!r.ok) throw new Error(b.message || b.error || r.status); return b; }
+
+get('/api/status').then((s) => {
+  $('#status').innerHTML = `<span class="${s.grpc.ok ? 'ok' : 'bad'}">Node (gRPC): ${s.grpc.ok ? 'finalized block ' + esc(s.grpc.lastFinalizedBlockHeight) : esc(s.grpc.error)}</span> · <span class="${s.ccdscan.ok ? 'ok' : 'bad'}">CCDScan: ${s.ccdscan.ok ? 'block ' + esc(s.ccdscan.blockHeight) : esc(s.ccdscan.error)}</span> <span class="muted">(${s.ms} ms)</span>`;
+}).catch((e) => { $('#status').innerHTML = `<span class="bad">${esc(e.message)}</span>`; });
+
+async function showLedger(addr) {
+  const body = $('#tabs tbody');
+  body.innerHTML = '<tr><td colspan="6" class="muted">Loading…</td></tr>';
+  try {
+    const l = await get('/api/ledger?ledger=' + encodeURIComponent(addr));
+    $('#ledgerMeta').innerHTML = `Ledger <code>${esc(l.ledger)}</code>, version ${esc(l.version)}, module <code>${short(l.moduleRef, 12)}</code>, created ${esc(l.createdAt.slice(0, 10))}; ${l.eventCount} events, ${l.rejectCount} rejected calls.`;
+    body.innerHTML = l.tabs.map((t) => {
+      const state = t.delinquent ? `<span class="pill bad">delinquent: ${esc(t.delinquent.kind)}, ${ccd(t.delinquent.outstanding)} unpaid</span>` : t.settled && t.settled !== '0' ? `<span class="pill ok">settled ${ccd(t.settled)}</span>` : '<span class="pill muted">open or settled off-ledger</span>';
+      const links = t.explorer.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">${i + 1}</a>`).join(' ');
+      return `<tr><td class="mono">${short(t.tabId, 10)}</td><td class="mono">${short(t.agent)}${t.agentToken != null ? ' · token ' + esc(t.agentToken) : ''}</td><td>${ccd(t.limit)}</td><td>${t.cumulativeAmount ? ccd(t.cumulativeAmount) + ' (seq ' + esc(t.seq) + ')' : '—'}</td><td>${state}</td><td>${links}</td></tr>`;
+    }).join('') || '<tr><td colspan="6" class="muted">No tabs.</td></tr>';
+  } catch (e) { body.innerHTML = `<tr><td colspan="6" class="bad">${esc(e.message)}</td></tr>`; }
+}
+$('#ledgerForm').addEventListener('submit', (e) => { e.preventDefault(); showLedger($('#ledger').value.trim()); });
+showLedger('13057,0');
+
+$('#agentForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const out = $('#agentOut');
+  out.innerHTML = 'Reading the registry…';
+  const q = new URLSearchParams({ token: $('#token').value.trim() });
+  if ($('#account').value.trim()) q.set('account', $('#account').value.trim());
+  try {
+    const a = await get('/api/agent?' + q);
+    if (!a.agent) { out.innerHTML = `<span class="bad">No agent with token ${esc(a.token)}.</span>`; return; }
+    const st = a.agent.status === 'Active' ? '<span class="pill ok">Active</span>' : `<span class="pill bad">${esc(a.agent.status)}</span>`;
+    const chk = a.check ? (a.check.ok ? `<span class="ok">Can run a tab (bound as ${esc(a.check.binding)}).</span>` : `<span class="bad">No tab: ${esc(a.check.reason)}.</span> <span class="muted">${esc(a.check.detail)}</span>`) : '';
+    out.innerHTML = `<p>Token ${esc(a.token)} ${st}</p><p>Owner <code>${esc(a.agent.owner)}</code><br>Agent wallet <code>${esc(a.agent.agentWallet ?? 'none')}</code></p><p>${chk}</p>`;
+  } catch (err) { out.innerHTML = `<span class="bad">${esc(err.message)}</span>`; }
+});
+</script>
+</body>
+</html>

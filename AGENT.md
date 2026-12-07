@@ -24,13 +24,24 @@ Operating guide for any AI agent (or human) working in this repo. Read `BRIEF.md
 ## Commands
 | Task | Command |
 |---|---|
-| Run the facilitator service (testnet) | `cd facilitator && TAB_LEDGER=13057,0 TAB_OPERATOR_KEY=../spikes/.secrets/deployer.account.json TAB_SPONSOR_KEY=../spikes/.secrets/sponsor.account.json npm start` (listens on 127.0.0.1:4020; env vars in `src/main.ts`) |
-| Trace the running service end to end on testnet (open, 300 vouchers, kill -9, crash after submit, settle, delinquency) | `cd spikes && node d024_service_testnet.mjs` (about 2½ min) |
+| Run the facilitator service (testnet) | `cd facilitator && TAB_LEDGER=<0.2.0 ledger> TAB_OPERATOR_KEY=../spikes/.secrets/deployer.account.json TAB_SPONSOR_KEY=../spikes/.secrets/sponsor.account.json TAB_SELLER_KEYS=./sellers.json npm start` (listens on 127.0.0.1:4020; env vars in `src/main.ts`; `docs/runbook.md`) |
+| Hash a seller API key for `TAB_SELLER_KEYS` | `cd facilitator && node src/main.ts --hash-key <key>` |
+| Registry probe, read-only | `cd spikes && node d026_testnet.mjs --token <id> --probe` |
+| Deploy ledger 0.2.0 and trace the service on testnet (registry, seller key, settle, delinquency by token, late payment) | `cd spikes && node d026_testnet.mjs --token <id>` (about 4 min; prints a RESULT line) |
+| Trace the 0.1.0 service (evidence for 22 Nov) | `cd spikes && node d024_service_testnet.mjs` at commit `3fe68b3` |
+| D-013 probe (on or after 1 Dec) | `cd spikes && node d013_lapsed_probe.mjs --send` |
+| Agent client tests | `cd packages/client && npm test` |
+| Demo end to end, offline (agent → seller → facilitator) | `cd demo && npm test` |
+| CI (every push and PR) | `.github/workflows/ci.yml`: Node suites, audit, contract tests, release checksums; live testnet reads informational |
+| Explorer: test, build, deploy (Vercel, read only) | `cd explorer && npm test`; `npx vercel build --prod && npx vercel deploy --prebuilt --prod` (`explorer/README.md`) |
+| Demo on testnet | `demo/README.md` |
+| Register the demo agent in CIS-8004 testnet | `cd spikes && node register_agent.mjs` (read-only), `--send` to register |
 | Run all facilitator tests (unit + live testnet) | `cd facilitator && npm test` |
 | Unit tests only (offline) | `cd facilitator && npm run test:unit` |
 | Make a funded testnet account | see `spikes/README.md` |
 | Trace one tab end to end on testnet (sends one transfer) | `cd spikes && node d005_d015_d016_trace.mjs` (`--dry` to skip the transfer) |
 | Build the contract | `contracts/tab-ledger/ledger.sh build` → `concordium-out/module.wasm.v1` |
+| Verifiable build of the contract (Docker) | `contracts/tab-ledger/ledger.sh verifiable` → module + source `.tar`, then `verify-build`. Needs `rustup toolchain install 1.85.1 --target wasm32v1-none` |
 | Contract tests (local test chain, real-key fixture vouchers) | `contracts/tab-ledger/ledger.sh test` (about 2 min the first time) |
 | Deploy the contract and trace a tab, settlement and delinquency on testnet | `cd spikes && node d020_ledger_testnet.mjs` (`--ledger 13057,0` to reuse an instance) |
 | Re-sign the fixture vouchers (after a voucher format change) | `cd spikes && node sign_fixture_voucher.mjs` |
@@ -47,6 +58,8 @@ rustup target add wasm32v1-none
 ```
 `contracts/.cargo/config.toml` caps cargo at 2 jobs. Arguments after `--` in `cargo concordium test` go to `cargo build`, not to the test binary (`--nocapture` there fails the build).
 
+Verifiable builds (25 Nov): `cargo concordium build --verifiable` runs `cargo +<host rustc version>` inside `concordium/verifiable-sc-wasm32v1:1`, which ships Rust 1.85.1 without the `wasm32v1-none` target, so the container downloads the target at build time. `ledger.sh verifiable` sets `RUSTUP_TOOLCHAIN=1.85.1`. Do not pin 1.85.1 in a `rust-toolchain.toml`: the test chain crates need Rust ≥ 1.88. Behind a TLS-intercepting proxy the container needs the proxy's CA (a `docker run` wrapper passed as `CARGO_CONCORDIUM_CONTAINER_RUNTIME`); it changes nothing in the recorded build.
+
 ## Verified facts (13–14 Nov 2026 — re-check before relying on them)
 - `@concordium/web-sdk` 12.0.2, `@x402/concordium` 2.31.0, protocol 10.
 - Testnet registry: CIS-8004 `12802,0`, CIS-8 `12801,0`.
@@ -62,6 +75,21 @@ rustup target add wasm32v1-none
 - `check_account_signature` in a contract accepts the `signMessage` framing, so the contract and `voucher.ts` verify the same voucher bytes.
 - Fees (€0.00002 per energy): `recordVoucher` 1,521 energy = €0.0304; `openTab` €0.0242; `recordSettlement` €0.0226; `markDelinquent` €0.0222; module deploy €1.14. A refused call costs ~420 energy, a signature check ~790.
 - Contracts read time as block time. To test anything time-gated on testnet, wait on the finalized block's `blockSlotTime`, not the local clock.
+
+## Verified facts (27 Nov 2026, read over HTTPS: `docs/genchi-2026-11-27.md`)
+- CIS-8004 testnet `12802,0`, module `0e574737…a7d3eb`, contract name `CIS-8004`. `agentOf(TokenIdU64)` returns `Option<{ owner_account, agent_wallet: Option<AccountAddress>, status: Active | Revoked, … }>`; an unknown token is `None`. Token ids are a u8 length 8 plus u64 little-endian.
+- Testnet registry: 1,546 agents, 287 revoked; 85% name the owner as wallet, 2.6% a separate account. One owner holds 247 agents.
+- CCDScan GraphQL is at `https://api-ccdscan.testnet.concordium.com/api/graphql` and decodes contract events with the module's embedded event schema (ours had none until 0.2.0).
+- `@concordium/web-sdk` 12.0.3 and 12.1.0 still return the wrong hash for V1 transactions; `@x402/concordium` 2.32.0 is byte-identical to 2.31.0.
+- Testnet identity providers: 0 Concordium testnet IP, 3 Digital Trust Solutions TestNet, 5 Dataspike.
+- Identity disclosure is started by an investigating Authority under court orders, needs 2 of 3 Privacy Guardians, and is reserved for exceptional cases of malpractice.
+- Cloud sessions behind the agent proxy get HTTPS on 443 only: no gRPC, so no `ConcordiumGRPCNodeClient`. Use CCDScan, wallet-proxy and the registry service to read, and run anything that sends from a machine with gRPC.
+
+## Verified facts (29 Nov 2026, live through the explorer: `docs/genchi-2026-11-29.md`)
+- Vercel functions reach `grpc.testnet.concordium.com:20000`; the cloud session's proxy does not. A read-only check that needs gRPC can run as an explorer route.
+- `agentOf`'s return fields in byte order: `token_id, owner_account, agent_uri, metadata_hash, external_reference, agent_wallet, status, registered_at, revoked_at, revocation_reason, on_chain_metadata`. CCDScan's schema display sorts fields by name; never take byte order from it.
+- A sponsored PLT transfer costs 783–787 energy on testnet; unsponsored 649–653. Our sponsored CCD settlement: 635.
+- Explorer: https://tab-explorer-iota.vercel.app, Vercel project `tab-explorer`, team `kod-kenyalangs-projects`, Node 22.
 
 ## Principles and how each applies here
 
@@ -109,10 +137,12 @@ Each principle below is a working rule for Tab, not a slogan. ("Huawei IPD" appe
   - amounts are integer atomic units in a branded type — no floats, no bare numbers;
   - the contract rejects `cumulativeAmount > limit` and non-increasing `seq`, regardless of what the facilitator does (built 17 Nov);
   - the contract refuses delinquency before due date + grace, or with nothing outstanding, and a settlement record above what the agent signed for;
-  - config is validated at startup; missing values crash early.
+  - config is validated at startup; missing values crash early. The facilitator checks `viewLedger` (owner, network, registry) before serving, and will not bind a non-loopback address without seller keys;
+  - every byte layout we encode by hand is pinned to the contract's own serialization in a fixture both test suites read (`facilitator/test/fixtures.ledger-encoding.json`), and every precomputed hash to a value the chain reported (kaizen 21–22 Nov);
+  - the owner whose identity backs a tab is read from the registry, never taken from the request.
 
 ### 9. Theory of Constraints
-- Name the current bottleneck in the daily note and work only on it. Cleared: owner identity check (D-001, 13 Nov); voucher format, minimum settlement and offline-agent rules (D-005, D-015, D-016, 14 Nov); the `tab-ledger` contract with on-chain voucher check and delinquency (D-020, contract half of D-022, 17 Nov). Current constraint: **the facilitator as a running service** — HTTP endpoints, durable tab and dunning state, and a ledger client that calls the contract (D-022). Decide D-024 (when vouchers go on chain) first, because it shapes the ledger client.
+- Name the current bottleneck in the daily note and work only on it. Cleared: owner identity check (D-001, 13 Nov); voucher format, minimum settlement and offline-agent rules (D-005, D-015, D-016, 14 Nov); the `tab-ledger` contract with on-chain voucher check and delinquency (D-020, contract half of D-022, 17 Nov). Cleared 22 Nov: the facilitator as a running service (D-022, D-024). Built 25 Nov, offline: the registry check and ledger 0.2.0 (D-026). Current constraint: **testnet evidence for the 0.2.0 write path** (D-032): it needs the testnet keys, which live on the owner's machine. Run `spikes/register_agent.mjs --send`, then `spikes/d026_testnet.mjs --token <id>`. The read path was verified live on 29 Nov.
 - Don't optimise UI or docs while the constraint is unresolved.
 
 ### 10. UNIX Philosophy
