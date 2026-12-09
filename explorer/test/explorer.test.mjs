@@ -37,3 +37,50 @@ test('a contract that is not a tab-ledger is refused', { skip: !reachable && 'CC
   assert.equal(r.status, 404);
   assert.equal(r.body.contractName, 'CIS-8004');
 });
+
+test('ledger 13275,0 (0.2.0, 7 Dec): defaults recorded under registry tokens and paid late', { skip: !reachable && 'CCDScan unreachable' }, async () => {
+  const r = await call('ledger', 'ledger=13275,0');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.version, '0.2.0');
+  assert.equal(r.body.moduleRef, 'd70ddca7c39474baabd3d6467afe2376dc152281cc85f6d83d17249fb8cafeb7');
+  assert.ok(r.body.events.every((e) => !e.error), 'every event decodes');
+  const late = r.body.tabs.filter((t) => t.delinquent);
+  assert.deepEqual(late.map((t) => [t.agentToken, t.delinquent.kind, t.settled]).sort(), [['1937', 'unreachable', '15000000'], ['1939', 'unreachable', '15000000']]);
+  const t1939 = late.find((t) => t.agentToken === '1939');
+  assert.equal(t1939.owner, '3GNZXfYaNuai7YBJjCgWoqjwFyL2W1tXGax7myHsmXiD8dJAX4', 'the owner is a separate account (D-017)');
+  assert.equal(t1939.agent, '4kFxtiapMrCstpnyNPKUgJ8GeAq9c3aazLMbVcLCqNVGaoVkJD');
+});
+
+// The live demo signs on testnet, so tests only check its guards; it never runs here.
+async function demo(method, env = {}) {
+  const saved = {};
+  for (const [k, v] of Object.entries(env)) { saved[k] = process.env[k]; process.env[k] = v; }
+  try {
+    const h = (await import('../api/demo.js')).default;
+    let status, body = '';
+    const res = { setHeader() {}, writeHead: (s) => { status = s; return res; }, end: (b) => { body = b; } };
+    await h({ method, url: '/api/demo', headers: {} }, res);
+    return { status, body: JSON.parse(body) };
+  } finally { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+}
+
+test('demo: GET describes it and says whether it is configured; other methods are refused', async () => {
+  const g = await demo('GET');
+  assert.equal(g.status, 200);
+  assert.equal(g.body.configured, false);
+  assert.match(g.body.what, /one sponsored settlement/);
+  assert.equal((await demo('PUT')).status, 405);
+});
+
+test('demo: without its testnet keys a POST fails closed before touching the chain', async () => {
+  const r = await demo('POST');
+  assert.equal(r.status, 502);
+  assert.equal(r.body.error, 'demo_failed');
+  assert.match(r.body.message, /TAB_DEMO_LEDGER is not set/);
+});
+
+test('demo: a second POST within a minute is told to wait, before any key is read', async () => {
+  const r = await demo('POST', { TAB_DEMO_LEDGER: '13275,0', TAB_DEMO_TOKEN: '1939', TAB_DEMO_OPERATOR: '{"address":"x","signKey":"nothex"}', TAB_DEMO_SPONSOR: '{}', TAB_DEMO_AGENT: '{}', TAB_DEMO_SELLER: 'x' });
+  assert.equal(r.status, 429, 'the previous POST started the cooldown');
+  assert.equal(r.body.error, 'cooldown');
+});

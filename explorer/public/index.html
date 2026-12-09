@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tab explorer</title>
-<meta name="description" content="Pay-later credit for AI agents on Concordium testnet: tabs, defaults and agent checks, read live from the chain.">
+<title>Tab: pay-later credit for AI agents on Concordium</title>
+<meta name="description" content="Pay-later credit for AI agents on Concordium: identity-gated tabs, signed vouchers, one sponsored settlement. Live on testnet.">
 <style>
   :root { --bg:#fbfaf7; --fg:#1d1b16; --muted:#6b665c; --line:#e4dfd4; --card:#ffffff; --accent:#1f5f8b; --ok:#2e6b3a; --bad:#9b2c2c; --warn:#8a5a00; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   @media (prefers-color-scheme: dark) { :root { --bg:#14130f; --fg:#ece8df; --muted:#a39d90; --line:#2e2b24; --card:#1c1a15; --accent:#7fb6dc; --ok:#7fc28b; --bad:#e58b8b; --warn:#e0b45c; } }
@@ -36,7 +36,7 @@
 <body>
 <main>
   <h1>Tab</h1>
-  <p class="lede">Pay-later credit for AI agents on Concordium. An agent registered in the Agent Registry, whose owner holds a valid Concordium identity, pays each API call with a signed voucher and settles the whole tab with one sponsored transfer. A default is recorded on chain, under the agent's registry token. This page reads Concordium <strong>testnet</strong> live; it holds no keys and sends nothing.</p>
+  <p class="lede">Pay-later credit for AI agents on Concordium. An agent registered in the Agent Registry, whose owner holds a valid Concordium identity, pays each API call with a signed voucher and settles the whole tab with one sponsored transfer. A default is recorded on chain, under the agent's registry token. Everything below is Concordium <strong>testnet</strong>, live. The reads hold no keys; the demo button signs with testnet-only accounts made for it.</p>
 
   <div class="steps card">
     <div><strong>Open</strong><br><span class="muted">Registry: agent Active and bound. Identity: owner's credential outlives the tab.</span></div>
@@ -45,12 +45,46 @@
     <div><strong>Default</strong><br><span class="muted">Past due + grace: latest voucher and the default go on chain.</span></div>
   </div>
 
+
+  <h2>Run a live tab</h2>
+  <div class="card">
+    <p>One click runs a whole tab on testnet, about 30 seconds. The function starts the facilitator, a paid demo API and the agent, then:</p>
+    <ol>
+      <li>the agent gets a <code>402</code> offering <code>batch-settlement</code>;</li>
+      <li>it opens a tab: the registry token (<code>1939</code>) must be Active and bound to the agent, the owner's identity credential must outlive the tab, and the <code>tab-ledger</code> contract checks the registry again on chain;</li>
+      <li>it makes 25 paid calls of 5 CCD, each with a signed voucher and no transaction;</li>
+      <li>it signs <strong>one</strong> transfer for the total. The facilitator sponsors the fee.</li>
+    </ol>
+    <p>That is 25 calls and 2 transactions: <code>openTab</code> and the settlement. One run a minute.</p>
+    <div class="row"><button id="runDemo">Run a tab on testnet</button><span id="demoState" class="muted"></span></div>
+    <div id="demoOut"></div>
+  </div>
+
+  <h2>Testnet evidence (7 Dec 2026)</h2>
+  <div class="card scroll">
+    <p class="muted">The facilitator ran as a service against ledger <code>13275,0</code> (tab-ledger 0.2.0, verifiable build <code>d70ddca7…</code>): 17 of 17 checks passed, twice. Each link opens on CCDScan.</p>
+    <table>
+      <thead><tr><th>Step</th><th>Transaction</th></tr></thead>
+      <tbody>
+        <tr><td>Deploy module tab-ledger 0.2.0</td><td><a href="https://testnet.ccdscan.io/?dcount=1&amp;dentity=transaction&amp;dhash=40b2fda376750c6d490a3a7e8eeae279a3a4e260ee96de35c8097bd70a428294" target="_blank" rel="noopener" class="mono">40b2fda3…</a></td></tr>
+        <tr><td>Init ledger <code>13275,0</code> for registry <code>12802,0</code></td><td><a href="https://testnet.ccdscan.io/?dcount=1&amp;dentity=transaction&amp;dhash=165369465cc51ecddab53df6bafbb6cf338a735dd4aad151fed532ad54bce656" target="_blank" rel="noopener" class="mono">16536946…</a></td></tr>
+        <tr><td>Register agent token 1939 (owner account)</td><td><a href="https://testnet.ccdscan.io/?dcount=1&amp;dentity=transaction&amp;dhash=4e677e1e84abe8023ecb7466faf155fd63502ca24ce8da8ff2bcf9c00c17c47a" target="_blank" rel="noopener" class="mono">4e677e1e…</a></td></tr>
+        <tr><td>Set its agent wallet to a separate agent account</td><td><a href="https://testnet.ccdscan.io/?dcount=1&amp;dentity=transaction&amp;dhash=d1a154015c589e29cb5531a795f36151bc7342e599bafe511b93ad9fab11dcf1" target="_blank" rel="noopener" class="mono">d1a15401…</a></td></tr>
+        <tr><td>Tab A: <code>openTab</code>, the contract reads <code>agentOf</code> itself</td><td><a href="https://testnet.ccdscan.io/?dcount=1&amp;dentity=transaction&amp;dhash=30dae24cb7bfecbddaa20742c4bcb230e2c5f23296821f887cfdbcdb0b895a6d" target="_blank" rel="noopener" class="mono">30dae24c…</a></td></tr>
+        <tr><td>Tab A: 20 vouchers settled by <strong>one sponsored transfer</strong></td><td><a href="https://testnet.ccdscan.io/?dcount=1&amp;dentity=transaction&amp;dhash=92096bb14de4c62e42f2c69c39f1b9b88a67d9d1cdce32bb73954a5475caf15a" target="_blank" rel="noopener" class="mono">92096bb1…</a></td></tr>
+        <tr><td>Tab B: agent never pays; latest voucher put on chain</td><td><a href="https://testnet.ccdscan.io/?dcount=1&amp;dentity=transaction&amp;dhash=67a5b59418a2d71743d1aa99d77688da1a22d7709fec841867438e5c3bdb4bcd" target="_blank" rel="noopener" class="mono">67a5b594…</a></td></tr>
+        <tr><td>Tab B: <code>markDelinquent</code> under token 1939, by block time</td><td><a href="https://testnet.ccdscan.io/?dcount=1&amp;dentity=transaction&amp;dhash=2bae9687e00b6b920e2e9c63de9d2dff69a62e0f0e6c1792b55a8434c5086ebc" target="_blank" rel="noopener" class="mono">2bae9687…</a></td></tr>
+        <tr><td>Tab B: late payment, then the record is cleared</td><td><a href="https://testnet.ccdscan.io/?dcount=1&amp;dentity=transaction&amp;dhash=a5ddb2ab3d48297fa2188bd8693eed014867c5b2d09925fb3bcadf4e722f1759" target="_blank" rel="noopener" class="mono">a5ddb2ab…</a></td></tr>
+      </tbody>
+    </table>
+  </div>
+
   <h2>Connection</h2>
   <div class="card" id="status"><span class="muted">Checking testnet…</span></div>
 
   <h2>Tabs on a ledger</h2>
   <div class="card">
-    <form class="row" id="ledgerForm"><label for="ledger">tab-ledger</label><input id="ledger" value="13057,0" size="12" aria-label="ledger address"><button>Show</button></form>
+    <form class="row" id="ledgerForm"><label for="ledger">tab-ledger</label><input id="ledger" value="13275,0" size="12" aria-label="ledger address"><button>Show</button></form>
     <p class="muted" id="ledgerMeta"></p>
     <div class="scroll"><table id="tabs"><thead><tr><th>Tab</th><th>Agent</th><th>Limit</th><th>Recorded total</th><th>State</th><th>Transactions</th></tr></thead><tbody></tbody></table></div>
     <p class="muted">Only what is on chain. A tab settled in time writes nothing after <code>openTab</code>, by design, so its vouchers and its settlement transfer are not part of the ledger.</p>
@@ -59,15 +93,15 @@
   <h2>Check an agent</h2>
   <div class="card">
     <form class="row" id="agentForm">
-      <label for="token">Registry token</label><input id="token" value="1" size="8">
-      <label for="account">signing account (optional)</label><input id="account" size="34" placeholder="base58 account">
+      <label for="token">Registry token</label><input id="token" value="1939" size="8">
+      <label for="account">signing account (optional)</label><input id="account" size="34" placeholder="base58 account" value="4kFxtiapMrCstpnyNPKUgJ8GeAq9c3aazLMbVcLCqNVGaoVkJD">
       <button>Check</button>
     </form>
     <div id="agentOut" class="muted">Reads <code>agentOf</code> from the CIS-8004 registry contract <code>12802,0</code> with the facilitator's own code, and applies its rule: Active, and the account is the owner or the agent wallet.</div>
   </div>
 
   <h2>More</h2>
-  <p>Code, evidence and the draft x402 binding: <a href="https://github.com/kodkenyalang/tab">github.com/kodkenyalang/tab</a>. JSON: <a href="/api/status">/api/status</a>, <a href="/api/ledger?ledger=13057,0">/api/ledger</a>, <a href="/api/agent?token=1&raw=1">/api/agent</a>, <a href="/api/registry-schema">/api/registry-schema</a>.</p>
+  <p>The 0.1.0 ledger with the evidence of 17–22 Nov is <code>13057,0</code>. Code, evidence and the draft x402 binding are in the project repository. JSON: <a href="/api/status">/api/status</a>, <a href="/api/ledger?ledger=13275,0">/api/ledger</a>, <a href="/api/demo">/api/demo</a>, <a href="/api/agent?token=1939&raw=1">/api/agent</a>, <a href="/api/registry-schema">/api/registry-schema</a>.</p>
   <footer>Testnet only. Built for the Encode × Concordium Trusted Agents Hackathon.</footer>
 </main>
 <script>
@@ -95,7 +129,7 @@ async function showLedger(addr) {
   } catch (e) { body.innerHTML = `<tr><td colspan="6" class="bad">${esc(e.message)}</td></tr>`; }
 }
 $('#ledgerForm').addEventListener('submit', (e) => { e.preventDefault(); showLedger($('#ledger').value.trim()); });
-showLedger('13057,0');
+showLedger('13275,0');
 
 $('#agentForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -110,6 +144,26 @@ $('#agentForm').addEventListener('submit', async (e) => {
     const chk = a.check ? (a.check.ok ? `<span class="ok">Can run a tab (bound as ${esc(a.check.binding)}).</span>` : `<span class="bad">No tab: ${esc(a.check.reason)}.</span> <span class="muted">${esc(a.check.detail)}</span>`) : '';
     out.innerHTML = `<p>Token ${esc(a.token)} ${st}</p><p>Owner <code>${esc(a.agent.owner)}</code><br>Agent wallet <code>${esc(a.agent.agentWallet ?? 'none')}</code></p><p>${chk}</p>`;
   } catch (err) { out.innerHTML = `<span class="bad">${esc(err.message)}</span>`; }
+});
+
+$('#runDemo').addEventListener('click', async () => {
+  const btn = $('#runDemo'), st = $('#demoState'), out = $('#demoOut');
+  btn.disabled = true; st.textContent = 'Running on testnet (about 30 s)…'; out.innerHTML = '';
+  const t0 = Date.now(); const tick = setInterval(() => { st.textContent = `Running on testnet… ${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
+  try {
+    const r = await fetch('/api/demo', { method: 'POST' }); const b = await r.json();
+    if (!r.ok) { out.innerHTML = `<p class="bad">${esc(b.message || b.error)}</p>` + (b.lastRun?.settlement ? `<p class="muted">Last run: settlement <a href="${esc(b.lastRun.settlement.explorer)}" target="_blank" rel="noopener">${short(b.lastRun.settlement.transaction, 10)}</a></p>` : ''); return; }
+    const s = b.settlement || {};
+    out.innerHTML = `<p class="ok"><strong>${esc(b.paid)} paid calls, ${ccd(b.totalMicroCcd)}, settled with one transfer in ${esc(b.seconds.toFixed(1))} s.</strong></p>
+      <table><tbody>
+      <tr><th>Tab</th><td class="mono">${esc(b.tabId)}</td></tr>
+      <tr><th>openTab</th><td><a href="${esc(b.openTab.explorer)}" target="_blank" rel="noopener" class="mono">${short(b.openTab.tx, 16)}</a></td></tr>
+      <tr><th>Settlement (${esc(s.state)})</th><td><a href="${esc(s.explorer)}" target="_blank" rel="noopener" class="mono">${short(s.transaction, 16)}</a></td></tr>
+      <tr><th>Agent / seller / fee sponsor</th><td class="mono">${short(b.agent, 10)} / ${short(b.seller, 10)} / ${short(b.sponsor, 10)}</td></tr>
+      </tbody></table>
+      <details><summary>Steps and the latest voucher (the agent's signed IOU)</summary><pre>${esc(JSON.stringify({ steps: b.steps, latestVoucher: b.latestVoucher }, null, 2))}</pre></details>`;
+  } catch (e) { out.innerHTML = `<p class="bad">${esc(e.message)}</p>`; }
+  finally { clearInterval(tick); btn.disabled = false; st.textContent = ''; }
 });
 </script>
 </body>
